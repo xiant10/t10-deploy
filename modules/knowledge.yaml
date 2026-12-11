@@ -4,6 +4,7 @@ id: knowledge
 title: Knowledge
 summary: Document upload and search for people and agents.
 order: 50
+profiles: [full]
 
 settings:
   vectors:

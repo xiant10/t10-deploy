@@ -4,6 +4,7 @@ id: console
 title: Platform console
 summary: Tenants, users, agent pools and every model call, for platform administrators.
 order: 100
+profiles: [full]
 requires: [control]
 
 databases: [console]

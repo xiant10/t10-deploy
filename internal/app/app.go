@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"testing/fstest"
 
 	t10deploy "t10-deploy"
 	"t10-deploy/internal/catalog"
@@ -47,6 +50,7 @@ type Options struct {
 	// they come from (default T10_RELEASES_URL, else the t10-deploy GitHub releases).
 	CacheDir    string
 	ReleasesURL string
+	Client      *http.Client // for fetches; tests give a TLS test server's
 }
 
 // Load reads the config and checks it into a plan.
@@ -68,7 +72,7 @@ var (
 func Check(c *config.Config, o Options) (*plan.Plan, error) {
 	dirs := o.Catalog
 	extra := append(append([]string{}, c.ModulePaths...), o.ModuleDirs...)
-	if dirs == nil && len(extra) == 0 {
+	if dirs == nil && len(extra) == 0 && len(c.ModuleURLs) == 0 {
 		// The built-in catalog alone: read once. Plans don't change it.
 		builtinOnce.Do(func() { builtin, builtinErr = catalog.Load(t10deploy.Modules()) })
 		if builtinErr != nil {
@@ -85,12 +89,28 @@ func Check(c *config.Config, o Options) (*plan.Plan, error) {
 		}
 		dirs = append(dirs, catalog.DirFS(d))
 	}
+	for _, m := range c.ModuleURLs {
+		data, _, err := o.cache().Get(m.URL, m.SHA256)
+		if err != nil {
+			return nil, fmt.Errorf("module_paths: %w", err)
+		}
+		dirs = append(dirs, urlModule{fstest.MapFS{path.Base(m.URL): {Data: data}}, m.URL})
+	}
 	cat, err := catalog.Load(dirs...)
 	if err != nil {
 		return nil, err
 	}
 	return finish(c, o, cat)
 }
+
+// urlModule is a module file fetched by address, named by its URL in errors. It
+// has no sibling files, so a module that names files beside it can't come this way.
+type urlModule struct {
+	fs.FS
+	name string
+}
+
+func (u urlModule) Name() string { return u.name }
 
 func finish(c *config.Config, o Options, cat *catalog.Catalog) (*plan.Plan, error) {
 	rels := o.Releases
@@ -412,7 +432,7 @@ func (o Options) cache() *fetch.Cache {
 		}
 		dir = filepath.Join(home, ".t10", "cache")
 	}
-	return &fetch.Cache{Dir: dir}
+	return &fetch.Cache{Dir: dir, Client: o.Client}
 }
 
 func (o Options) releasesURL() string {

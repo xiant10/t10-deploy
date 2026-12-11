@@ -5,6 +5,7 @@ id: gateway
 title: Model and agent gateway
 summary: Model-call audit, the fast and smart aliases, provider fallback, voice messages and replica routing.
 order: 10
+profiles: [standard, full]
 
 settings:
   fast_model:

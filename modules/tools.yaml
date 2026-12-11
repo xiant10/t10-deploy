@@ -4,6 +4,7 @@ id: tools
 title: Tool gateway
 summary: Harnesses' tool calls through ai-gateway-tools - connectors, policy and the tool audit.
 order: 30
+profiles: [standard, full]
 requires: [gateway]
 
 secrets:

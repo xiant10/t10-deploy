@@ -4,6 +4,7 @@ id: automations
 title: Automations
 summary: Scheduled and event-driven agent runs, and the firings that wake agent teammates.
 order: 70
+profiles: [full]
 
 databases: [automations]
 

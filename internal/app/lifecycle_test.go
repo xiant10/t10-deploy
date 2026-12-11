@@ -2,10 +2,15 @@ package app
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"t10-deploy/internal/config"
+	"t10-deploy/internal/fetch"
 )
 
 // fakeTools puts docker and kubectl on PATH that record their arguments.
@@ -149,5 +154,55 @@ func TestUpRunsComposeOnTheHost(t *testing.T) {
 	}
 	if strings.Count(got, "\n") != 0 {
 		t.Errorf("more than one call: %s", got)
+	}
+}
+
+func moduleFile(id string) string {
+	return "id: " + id + "\ntitle: " + id + "\nsummary: A module by address.\nrequires: []\n"
+}
+
+func TestModuleByURL(t *testing.T) {
+	body := moduleFile("extra")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+	defer srv.Close()
+	dir := t.TempDir()
+	rels, _ := filepath.Glob("../../releases/*.yaml")
+	rel := strings.TrimSuffix(filepath.Base(rels[len(rels)-1]), ".yaml")
+	write := func(entry string) string {
+		cfg := "name: m\ntarget: compose\nrelease: " + rel + "\nmodule_paths:\n  - " + entry + "\n"
+		path := filepath.Join(dir, "t10.yaml")
+		if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	opts := Options{CacheDir: t.TempDir(), Client: srv.Client()}
+	good := fetch.Sum([]byte(body))
+	url := srv.URL + "/extra.yaml"
+
+	// Right digest: the module is in the catalog (turned on, it's listed).
+	cfgPath := write("{url: " + url + ", sha256: " + good + "}")
+	c, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Check(c, opts)
+	if err != nil {
+		t.Fatalf("right digest: %v", err)
+	}
+	if _, ok := p.Catalog.Modules["extra"]; !ok {
+		t.Error("the module from the URL isn't in the catalog")
+	}
+	// No digest.
+	if _, err := config.Load(write("{url: " + url + "}")); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("no digest: %v", err)
+	}
+	// Wrong digest.
+	c, err = config.Load(write("{url: " + url + ", sha256: " + fetch.Sum([]byte("other")) + "}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Check(c, opts); err == nil || !strings.Contains(err.Error(), "not used") {
+		t.Errorf("wrong digest: %v", err)
 	}
 }

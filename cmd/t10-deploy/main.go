@@ -4,6 +4,8 @@
 //	t10-deploy plan    [-f t10.yaml]                 check, and show what would run and why
 //	t10-deploy render  [-f t10.yaml] [--out DIR]     check, then write the deployment
 //	t10-deploy up      [-f t10.yaml]                 render, then start it
+//	t10-deploy doctor  [-f t10.yaml]                 check this machine and the config; changes nothing
+//	t10-deploy init    [--profile P] [--target T] [--also a,b] [--yes]
 //	t10-deploy down    [-f t10.yaml] [-v]            stop it; -v also deletes its data
 //	t10-deploy status  [-f t10.yaml]                 what is running
 //	t10-deploy logs    [-f t10.yaml] [--follow] [service]
@@ -16,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"t10-deploy/internal/app"
 )
@@ -25,6 +28,8 @@ const usage = `t10-deploy: a t10 deployment from one config file.
   plan     check the config and show what would run and why; starts nothing
   render   check, then write the deployment under .t10/ (or --out)
   up       render, then start it with docker compose or kubectl
+  init     write a commented t10.yaml for a profile
+  doctor   check the machine and the config before up
   down     stop the deployment; -v also deletes its data
   status   show what is running
   logs     show a service's logs (all of them on Compose with no name)
@@ -85,9 +90,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return app.ModulesDoc(stdout)
 		}
 		return app.Modules(stdout, dirs)
+	case "init":
+		return initCmd(rest, os.Stdin, stdout, stderr)
 	case "down", "status", "logs":
 		return lifecycle(cmd, rest, stdout, stderr)
-	case "plan", "render", "up":
+	case "plan", "render", "up", "doctor":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
 		return app.ExitError(2)
@@ -123,6 +130,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	o.ModuleDirs = dirs
 	switch cmd {
+	case "doctor":
+		return app.Doctor(stdout, o, app.Probes{})
 	case "plan":
 		return app.Plan(stdout, o)
 	case "render":
@@ -168,4 +177,24 @@ func lifecycle(cmd string, args []string, stdout, stderr io.Writer) error {
 	default:
 		return l.Logs()
 	}
+}
+
+// initCmd writes a first t10.yaml.
+func initCmd(args []string, in io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := app.InitOptions{In: in, Out: stdout}
+	var also string
+	fs.StringVar(&o.Config, "f", "t10.yaml", "the file to write")
+	fs.StringVar(&o.Profile, "profile", "", "light, standard or full")
+	fs.StringVar(&o.Target, "target", "", "compose or kubernetes")
+	fs.StringVar(&also, "also", "", "more modules, separated by commas")
+	fs.BoolVar(&o.Yes, "yes", false, "ask nothing")
+	if err := fs.Parse(args); err != nil {
+		return app.ExitError(2)
+	}
+	if also != "" {
+		o.Also = strings.Split(also, ",")
+	}
+	return app.Init(o)
 }

@@ -4,6 +4,7 @@ id: ti
 title: Ti Assistant
 summary: agent-ti and its agents, with tenant customization and agent teammates.
 order: 40
+profiles: [full]
 requires: [gateway]
 
 secrets:

@@ -4,6 +4,7 @@ id: memory
 title: Memory
 summary: Person, team and company memory for assistants.
 order: 60
+profiles: [full]
 
 databases: [memory]
 

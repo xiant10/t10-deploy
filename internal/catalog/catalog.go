@@ -26,7 +26,8 @@ type Module struct {
 	Title       string                `yaml:"title"`
 	Summary     string                `yaml:"summary"`
 	Requires    []string              `yaml:"requires"`
-	Order       int                   `yaml:"order"` // position in rendered output; lower first, then id
+	Order       int                   `yaml:"order"`    // position in rendered output; lower first, then id
+	Profiles    []string              `yaml:"profiles"` // the profiles (standard, full) that turn it on, for `init`
 	Settings    yaml.Node             `yaml:"settings"`
 	Database    []string              `yaml:"databases"`
 	Secrets     map[string]SecretSpec `yaml:"secrets"`

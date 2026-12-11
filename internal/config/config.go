@@ -38,7 +38,15 @@ type Config struct {
 	LocalBuilds   bool              // run each pinned commit's local build, <name>:<commit>, as `make images` tags it
 	Modules       []ModuleChoice    // in the file's order
 	ModulePaths   []string          // absolute
+	ModuleURLs    []ModuleURL       // module files by address, each with the digest it must have
 	Env           map[string]string
+}
+
+// ModuleURL is a module_paths entry that names a file by address and sha256.
+type ModuleURL struct {
+	URL    string
+	SHA256 string
+	Line   int
 }
 
 // ModuleChoice is one entry under modules.
@@ -171,17 +179,7 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 				err = &Error{"images", v.Line, "want a map of image name to reference"}
 			}
 		case "module_paths":
-			var paths []string
-			if err = v.Decode(&paths); err != nil {
-				err = &Error{"module_paths", v.Line, "want a list of directories"}
-				break
-			}
-			for _, p := range paths {
-				if !filepath.IsAbs(p) {
-					p = filepath.Join(c.Dir, p)
-				}
-				c.ModulePaths = append(c.ModulePaths, filepath.Clean(p))
-			}
+			err = c.parseModulePaths(v)
 		}
 		if err != nil {
 			return nil, err
@@ -626,4 +624,48 @@ func (c *Config) SortedIDs() []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// parseModulePaths reads module_paths: each entry a directory, or {url, sha256}.
+func (c *Config) parseModulePaths(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return &Error{"module_paths", n.Line, "want a list of directories or {url, sha256}"}
+	}
+	for i, e := range n.Content {
+		at := fmt.Sprintf("module_paths[%d]", i)
+		switch e.Kind {
+		case yaml.ScalarNode:
+			p := e.Value
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(c.Dir, p)
+			}
+			c.ModulePaths = append(c.ModulePaths, filepath.Clean(p))
+		case yaml.MappingNode:
+			if err := checkKeys(e, at, []string{"url", "sha256"}); err != nil {
+				return err
+			}
+			var m struct{ URL, SHA256 string }
+			for j := 0; j < len(e.Content); j += 2 {
+				switch e.Content[j].Value {
+				case "url":
+					m.URL = e.Content[j+1].Value
+				case "sha256":
+					m.SHA256 = strings.ToLower(e.Content[j+1].Value)
+				}
+			}
+			if !strings.HasPrefix(m.URL, "https://") || !strings.HasSuffix(m.URL, ".yaml") {
+				return &Error{at + ".url", e.Line, "want an https address of a .yaml file"}
+			}
+			if m.SHA256 == "" {
+				return &Error{at + ".sha256", e.Line, "required: a module file can add services and grants, so it must be pinned by digest"}
+			}
+			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(m.SHA256) {
+				return &Error{at + ".sha256", e.Line, "want a sha256 as 64 hex digits"}
+			}
+			c.ModuleURLs = append(c.ModuleURLs, ModuleURL{URL: m.URL, SHA256: m.SHA256, Line: e.Line})
+		default:
+			return &Error{at, e.Line, "want a directory or {url, sha256}"}
+		}
+	}
+	return nil
 }

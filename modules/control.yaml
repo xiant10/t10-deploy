@@ -5,6 +5,7 @@ id: control
 title: Agent control
 summary: Runtime routing, tenant agent settings and model keys, agent teammates and skills.
 order: 20
+profiles: [full]
 requires: [gateway]
 
 databases: [agent_control]
