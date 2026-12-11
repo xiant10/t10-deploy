@@ -4,6 +4,7 @@ package release
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -11,12 +12,17 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"t10-deploy/internal/fetch"
 )
 
 // Release is one pin set.
 type Release struct {
 	Name   string            `yaml:"release"`
 	Images map[string]string `yaml:"images"`
+	// Source says where the file came from: embedded, cache or fetched. Digest is its sha256.
+	Source string `yaml:"-"`
+	Digest string `yaml:"-"`
 }
 
 var (
@@ -82,4 +88,83 @@ func List(dir fs.FS) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// DefaultURL is where data releases are published, one GitHub release per tag.
+const DefaultURL = "https://github.com/xiant10/t10-deploy/releases/download"
+
+// Resolve finds a release: embedded in the tool, else in the cache, else
+// fetched from baseURL/<name>/<name>.yaml and checked against the .sha256 beside
+// it. wantDigest, when set, is the digest the file must have, whichever way it
+// was found.
+func Resolve(embedded fs.FS, cache *fetch.Cache, baseURL, name, wantDigest string) (*Release, error) {
+	done := func(data []byte, source string) (*Release, error) {
+		sum := fetch.Sum(data)
+		if wantDigest != "" && sum != wantDigest {
+			return nil, fmt.Errorf("release %s (%s): sha256 is %s, release_digest says %s", name, source, sum, wantDigest)
+		}
+		r, err := Parse(data, name)
+		if r != nil {
+			r.Source, r.Digest = source, sum
+		}
+		return r, err
+	}
+	if embedded != nil {
+		if data, err := fs.ReadFile(embedded, name+".yaml"); err == nil {
+			return done(data, "embedded")
+		}
+	}
+	if cache != nil {
+		d := wantDigest
+		if d == "" {
+			d = cache.Named("releases", name)
+		}
+		if d != "" {
+			if data, ok := cache.Cached(d); ok {
+				return done(data, "cache")
+			}
+		}
+	}
+	if cache == nil {
+		return nil, notFound(embedded, name, nil)
+	}
+	base := strings.TrimSuffix(baseURL, "/") + "/" + name
+	digest := wantDigest
+	if digest == "" {
+		text, err := cache.Download(base + "/" + name + ".yaml.sha256")
+		if err != nil {
+			return nil, notFound(embedded, name, err)
+		}
+		if digest, err = fetch.DigestFile(text); err != nil {
+			return nil, fmt.Errorf("release %s: %s.yaml.sha256: %w", name, name, err)
+		}
+	}
+	data, _, err := cache.Get(base+"/"+name+".yaml", digest)
+	if err != nil {
+		if errors.Is(err, fetch.ErrOffline) {
+			return nil, notFound(embedded, name, err)
+		}
+		return nil, fmt.Errorf("release %s: %w", name, err)
+	}
+	r, err := done(data, "fetched")
+	if err == nil {
+		err = cache.Name("releases", name, r.Digest)
+	}
+	return r, err
+}
+
+func notFound(embedded fs.FS, name string, cause error) error {
+	have := "none"
+	if embedded != nil {
+		if l := List(embedded); len(l) > 0 {
+			have = strings.Join(l, ", ")
+		}
+	}
+	if cause != nil && errors.Is(cause, fetch.ErrOffline) {
+		return fmt.Errorf("release %s: not built into this tool (it has %s), not cached, and the network can't be reached: connect once to fetch it, or use a release this tool has", name, have)
+	}
+	if cause != nil {
+		return fmt.Errorf("release %s: not built into this tool (it has %s) and couldn't be fetched: %w", name, have, cause)
+	}
+	return fmt.Errorf("release %s: no such release (have %s)", name, have)
 }

@@ -100,3 +100,14 @@ expose:
 		t.Fatal("want an error for both url and secret")
 	}
 }
+
+func TestReleaseDigest(t *testing.T) {
+	d := strings.Repeat("ab", 32)
+	c, err := parse(t, "target: compose\nrelease: r\nrelease_digest: "+strings.ToUpper(d)+"\n")
+	if err != nil || c.ReleaseDigest != d {
+		t.Fatalf("got %q, %v", c.ReleaseDigest, err)
+	}
+	if _, err := parse(t, "target: compose\nrelease: r\nrelease_digest: abc\n"); err == nil || !strings.Contains(err.Error(), "release_digest") {
+		t.Fatalf("short digest: %v", err)
+	}
+}

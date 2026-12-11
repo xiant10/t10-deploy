@@ -17,6 +17,7 @@ import (
 	"t10-deploy/internal/catalog"
 	"t10-deploy/internal/compose"
 	"t10-deploy/internal/config"
+	"t10-deploy/internal/fetch"
 	"t10-deploy/internal/kube"
 	"t10-deploy/internal/plan"
 	"t10-deploy/internal/release"
@@ -42,6 +43,10 @@ type Options struct {
 	// Catalog and Releases replace the built-in ones, for tests.
 	Catalog  []fs.FS
 	Releases fs.FS
+	// CacheDir holds fetched releases (default ~/.t10/cache); ReleasesURL is where
+	// they come from (default T10_RELEASES_URL, else the t10-deploy GitHub releases).
+	CacheDir    string
+	ReleasesURL string
 }
 
 // Load reads the config and checks it into a plan.
@@ -92,7 +97,7 @@ func finish(c *config.Config, o Options, cat *catalog.Catalog) (*plan.Plan, erro
 	if rels == nil {
 		rels = t10deploy.Releases()
 	}
-	rel, err := release.Load(rels, c.Release)
+	rel, err := release.Resolve(rels, o.cache(), o.releasesURL(), c.Release, c.ReleaseDigest)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +174,7 @@ func Plan(w io.Writer, o Options) error {
 // Print writes a plan for a person.
 func Print(w io.Writer, p *plan.Plan) {
 	c := p.Config
-	fmt.Fprintf(w, "%s: target %s, mode %s, release %s\n\n", filepath.Base(c.Path), c.Target, c.Mode, p.Release.Name)
+	fmt.Fprintf(w, "%s: target %s, mode %s, release %s (%s)\n\n", filepath.Base(c.Path), c.Target, c.Mode, p.Release.Name, p.Release.Source)
 	if len(p.On) > 0 {
 		fmt.Fprintln(w, "Modules:")
 		for _, id := range p.On {
@@ -396,4 +401,26 @@ func outDir(c *config.Config, o Options) (string, error) {
 		return filepath.Abs(out)
 	}
 	return out, nil
+}
+
+func (o Options) cache() *fetch.Cache {
+	dir := o.CacheDir
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		dir = filepath.Join(home, ".t10", "cache")
+	}
+	return &fetch.Cache{Dir: dir}
+}
+
+func (o Options) releasesURL() string {
+	if o.ReleasesURL != "" {
+		return o.ReleasesURL
+	}
+	if u := os.Getenv("T10_RELEASES_URL"); u != "" {
+		return u
+	}
+	return release.DefaultURL
 }

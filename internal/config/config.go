@@ -24,20 +24,21 @@ var (
 
 // Config is one deployment.
 type Config struct {
-	Path        string // the file, as given
-	Dir         string // its directory: .env and .t10/ are beside it
-	Name        string // the deployment's name: the Compose project, the state directory
-	Target      string
-	Mode        string
-	Release     string
-	Namespace   string
-	Infra       Infra
-	Expose      Expose
-	Images      map[string]string // image name: reference, in place of the release's pin
-	LocalBuilds bool              // run each pinned commit's local build, <name>:<commit>, as `make images` tags it
-	Modules     []ModuleChoice    // in the file's order
-	ModulePaths []string          // absolute
-	Env         map[string]string
+	Path          string // the file, as given
+	Dir           string // its directory: .env and .t10/ are beside it
+	Name          string // the deployment's name: the Compose project, the state directory
+	Target        string
+	Mode          string
+	Release       string
+	ReleaseDigest string // sha256 the release file must have; "" accepts any
+	Namespace     string
+	Infra         Infra
+	Expose        Expose
+	Images        map[string]string // image name: reference, in place of the release's pin
+	LocalBuilds   bool              // run each pinned commit's local build, <name>:<commit>, as `make images` tags it
+	Modules       []ModuleChoice    // in the file's order
+	ModulePaths   []string          // absolute
+	Env           map[string]string
 }
 
 // ModuleChoice is one entry under modules.
@@ -91,7 +92,7 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Path, e.Msg)
 }
 
-var topKeys = []string{"name", "target", "mode", "release", "namespace", "infra", "expose", "images", "local_builds", "modules", "module_paths"}
+var topKeys = []string{"name", "target", "mode", "release", "release_digest", "namespace", "infra", "expose", "images", "local_builds", "modules", "module_paths"}
 
 // Load reads a config and the .env beside it. The process environment wins over .env.
 func Load(path string) (*Config, error) {
@@ -147,6 +148,12 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 			c.Mode, err = enum(v, "mode", Modes)
 		case "release":
 			c.Release, err = scalar(v, "release")
+		case "release_digest":
+			c.ReleaseDigest, err = scalar(v, "release_digest")
+			c.ReleaseDigest = strings.ToLower(c.ReleaseDigest)
+			if err == nil && !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(c.ReleaseDigest) {
+				err = &Error{"release_digest", v.Line, "want a sha256 as 64 hex digits"}
+			}
 		case "namespace":
 			c.Namespace, err = scalar(v, "namespace")
 		case "infra":
