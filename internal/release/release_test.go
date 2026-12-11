@@ -144,3 +144,15 @@ func TestPublishedAssetsResolve(t *testing.T) {
 		t.Fatalf("got %+v, %v", r, err)
 	}
 }
+
+func TestListOrdersByNumber(t *testing.T) {
+	fsys := fstest.MapFS{}
+	for _, n := range []string{"v2026.12.11", "v2026.12.11.10", "v2026.12.11.3", "v2026.12.10.5", "v2026.12.11.1"} {
+		fsys[n+".yaml"] = &fstest.MapFile{}
+	}
+	got := strings.Join(List(fsys), " ")
+	want := "v2026.12.10.5 v2026.12.11 v2026.12.11.1 v2026.12.11.3 v2026.12.11.10"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

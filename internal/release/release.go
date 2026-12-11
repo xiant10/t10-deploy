@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -99,8 +100,35 @@ func List(dir fs.FS) []string {
 			out = append(out, n)
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return Less(out[i], out[j]) })
 	return out
+}
+
+// Less orders release tags by their numbers, so v2026.12.11 comes before
+// v2026.12.11.1 and v2026.12.11.3 before v2026.12.11.10; a plain string sort gets both wrong.
+func Less(a, b string) bool {
+	x, y := tagNumbers(a), tagNumbers(b)
+	for i := 0; i < len(x) && i < len(y); i++ {
+		if x[i] != y[i] {
+			return x[i] < y[i]
+		}
+	}
+	if len(x) != len(y) {
+		return len(x) < len(y)
+	}
+	return a < b
+}
+
+func tagNumbers(tag string) []int {
+	var n []int
+	for _, part := range strings.Split(strings.TrimPrefix(tag, "v"), ".") {
+		v, err := strconv.Atoi(part)
+		if err != nil {
+			v = -1
+		}
+		n = append(n, v)
+	}
+	return n
 }
 
 // DefaultURL is where data releases are published, one GitHub release per tag.
