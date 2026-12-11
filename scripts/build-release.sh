@@ -11,6 +11,7 @@ version=${1:?usage: build-release.sh vX.Y.Z [outdir]}
 cd "$(dirname "$0")/.."
 out=${2:-$(mktemp -d)}
 mkdir -p "$out"
+out=$(cd "$out" && pwd) # absolute: the archives are written from inside other folders
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
