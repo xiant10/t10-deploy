@@ -15,7 +15,7 @@ make doc       # docs/modules.md from the catalog; make test fails when it's sta
 
 - `README.md`
 - `docs/config.md`, `docs/module-files.md`, `docs/releases.md`
-- `../openspec/changes/add-deploy-config/` while that change is open, and `../openspec/specs/deploy/` once it's archived
+- `docs/design.md`, and the workspace's `openspec/specs/deploy/` for the required behavior
 
 ## Rules
 
