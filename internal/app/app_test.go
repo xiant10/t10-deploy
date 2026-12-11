@@ -800,3 +800,48 @@ func TestEveryOneShotIsWaitedOn(t *testing.T) {
 		}
 	})
 }
+
+// An add-on names its private image in a setting, and may add Compose configs.
+func TestAddOnImageAndConfigs(t *testing.T) {
+	dockerCompose(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "addon.yaml"), []byte(`id: addon
+requires: [console]
+settings:
+  image: {required: true}
+  replicas: {type: number, default: 2}
+services:
+  addon-svc:
+    image_from: image
+    port: 9000
+    env: {CONSOLE: "{url:t10-console}"}
+    compose:
+      deploy: {replicas: "{setting:replicas}"}
+      configs: [{source: addon-file, target: /etc/addon.json}]
+compose:
+  configs:
+    addon-file: {content: "{}"}
+`), 0o644)
+	c, _ := config.Parse([]byte("target: compose\nrelease: "+release0+"\nmodule_paths: ["+dir+"]\nmodules:\n  addon: on\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+	p, _ := Check(c, Options{})
+	wantError(t, p, "modules.addon.image: ")
+	c, _ = config.Parse([]byte("target: compose\nrelease: "+release0+"\nmodule_paths: ["+dir+"]\nmodules:\n  addon: {image: registry.example/addon:sha-1234567}\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+	p, _ = Check(c, Options{})
+	ok(t, p)
+	out := t.TempDir()
+	var buf bytes.Buffer
+	if _, err := RenderPlan(&buf, p, Options{Out: out}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(out, "compose.yml"))
+	for _, want := range []string{"image: registry.example/addon:sha-1234567", "replicas: 2}", "addon-file:"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("output lacks %q:\n%s", want, data)
+		}
+	}
+	cmd := exec.Command("docker", "compose", "-f", filepath.Join(out, "compose.yml"), "config", "-q")
+	cmd.Env = append(os.Environ(), "LLM_BASE_URL=x", "LLM_API_KEY=y")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+}

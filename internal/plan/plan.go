@@ -289,6 +289,12 @@ func (p *Plan) checkAcknowledged(m *catalog.Module) {
 
 func (p *Plan) checkImages(m *catalog.Module) {
 	for _, s := range m.ServiceList() {
+		if s.ImageFrom != "" {
+			if v, _ := p.Setting(m.ID, s.ImageFrom); v == "" {
+				p.errorf("modules.%s.%s: name the image %s runs", m.ID, s.ImageFrom, s.Name)
+			}
+			continue
+		}
 		if s.Image == "" {
 			continue
 		}

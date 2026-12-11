@@ -233,8 +233,15 @@ func images(w *wire.Wire) *yaml.Node {
 	out := seq()
 	seen := map[string]bool{}
 	var names []string
+	from := map[string]string{} // image name: a setting's reference
 	for _, name := range w.Services() {
-		if img := w.Service(name).Image; img != "" && !seen[img] {
+		s := w.Service(name)
+		img := s.Image
+		if s.ImageFrom != "" {
+			img = name
+			from[name] = w.ImageRef(name)
+		}
+		if img != "" && !seen[img] {
 			seen[img] = true
 			names = append(names, img)
 		}
@@ -242,6 +249,9 @@ func images(w *wire.Wire) *yaml.Node {
 	sort.Strings(names)
 	for _, name := range names {
 		ref, ok := w.P.Release.Image(name)
+		if f, isFrom := from[name]; isFrom {
+			ref, ok = f, f != ""
+		}
 		if !ok {
 			continue
 		}

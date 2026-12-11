@@ -707,5 +707,23 @@ func HostsIn(v string) []string {
 	return out
 }
 
+// ImageRef is the image a service runs: the release's pin, or the module
+// setting image_from names.
+func (w *Wire) ImageRef(name string) string {
+	ref, ok := w.services[name]
+	if !ok {
+		return ""
+	}
+	if ref.svc.ImageFrom != "" {
+		v, _ := w.P.Setting(ref.mod.ID, ref.svc.ImageFrom)
+		return v
+	}
+	if ref.svc.Image == "" {
+		return ""
+	}
+	pin, _ := w.P.Release.Image(ref.svc.Image)
+	return pin
+}
+
 // Config returns the plan's config.
 func (w *Wire) Config() *config.Config { return w.P.Config }

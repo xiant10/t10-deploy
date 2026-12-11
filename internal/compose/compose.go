@@ -55,13 +55,16 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 	}
 	add(root, "services", services)
 
-	for _, part := range []string{"volumes", "networks"} {
+	for _, part := range []string{"volumes", "networks", "configs"} {
 		merged := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		seen := map[string]bool{}
 		for _, m := range w.P.Modules() {
 			n := &m.Compose.Volumes
-			if part == "networks" {
+			switch part {
+			case "networks":
 				n = &m.Compose.Networks
+			case "configs":
+				n = &m.Compose.Configs
 			}
 			r, err := w.ResolveNode(m, n)
 			if err != nil {
@@ -152,9 +155,10 @@ func service(w *wire.Wire, name string, o Options, res *Result) (*yaml.Node, err
 			merge(node, r)
 		}
 	}
-	if s.Image != "" && get(node, "image") == nil {
-		ref, _ := w.P.Release.Image(s.Image)
-		node.Content = append([]*yaml.Node{str("image"), str(ref)}, node.Content...)
+	if get(node, "image") == nil {
+		if ref := w.ImageRef(name); ref != "" {
+			node.Content = append([]*yaml.Node{str("image"), str(ref)}, node.Content...)
+		}
 	}
 
 	env, err := w.Env(name)

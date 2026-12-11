@@ -40,7 +40,7 @@ links:
 
 services:
   t10-knowledge:
-    image: t10-knowledge   # a name in the release
+    image: t10-knowledge   # a name in the release; or image_from: <setting>, for an image no public release pins
     port: 18050            # in Compose
     kube_port: 18050       # its Service's port on a cluster; default: port
     host_port: 8050        # published at this plus port_offset in local Compose
@@ -49,6 +49,9 @@ services:
     env_by_mode: {production: {...}}
     compose: {...}         # the rest of the Compose service: healthcheck, volumes, depends_on, Compose-only environment
     kubernetes: {kind: Deployment}   # where its wired env lands; skip: true for Compose-only services
+
+compose:                   # top-level Compose keys: volumes, networks, configs
+  volumes: {}
 
 kubernetes:
   resources: [t10-knowledge/deploy/k8s]   # relative to expose.kubernetes.components
@@ -75,7 +78,7 @@ Values may hold these references, and nothing else is evaluated:
 | `{file:name}` | a rendered file: `clients.yaml`, `agent-routes.json`, `init-db.sql`, `permissions` | a ConfigMap |
 | `{bind}`, `{hostport:svc}`, `{dev}`, `{mode}`, `{name}`, `{ns}` | the config's values | the same |
 
-A value that names something not deployed (`{mcp:memory}` with memory off) is left out, so the variable isn't set at all.
+A value that is one reference to a whole number is written as a number, as Compose wants for `deploy.replicas`. A value that names something not deployed (`{mcp:memory}` with memory off) is left out, so the variable isn't set at all.
 
 ## What a module provides
 
@@ -105,4 +108,4 @@ A link applies when every module in `with` is on and every setting in `when` has
 
 ## An add-on's module file
 
-A repo outside this one keeps its module file in its own tree, such as `deploy/ops.yaml`, and a config names the directory under `module_paths`. The same format and checks apply; a module id that's already in the catalog is an error, naming both files. Its images must be in the release the config names, or in a release file of its own that the person adds.
+A repo outside this one keeps its module file in its own tree, such as `deploy/ops.yaml`, and a config names the directory under `module_paths`. The same format and checks apply; a module id that's already in the catalog is an error, naming both files. Its own images are named by settings (`image_from`), since a public release can't pin a private image; images it shares with t10, such as `agent-ti`, come from the release.

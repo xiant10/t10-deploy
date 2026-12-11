@@ -337,9 +337,14 @@ func (w *Wire) resolveNode(m *catalog.Module, n *yaml.Node) (*yaml.Node, error) 
 		if v.Absent {
 			return nil, nil
 		}
+		whole := refRe.FindStringIndex(n.Value)
+		single := whole != nil && whole[0] == 0 && whole[1] == len(n.Value)
 		n.Value = v.Text
-		if n.Tag == "" || n.Tag == "!!str" {
-			n.Tag = "!!str"
+		n.Tag = "!!str"
+		// A value that is one reference to a whole number stays a number, as
+		// Compose wants for replicas and ports.
+		if _, err := strconv.Atoi(v.Text); single && err == nil {
+			n.Tag, n.Style = "!!int", 0
 		}
 		return n, nil
 	case yaml.MappingNode:

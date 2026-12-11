@@ -141,10 +141,11 @@ type Runtime struct {
 
 // Service is a workload a module runs.
 type Service struct {
-	Image       string    `yaml:"image"`     // a name in the release
-	Port        int       `yaml:"port"`      // its port in Compose
-	KubePort    int       `yaml:"kube_port"` // its Service's port in Kubernetes
-	HostPort    int       `yaml:"host_port"` // published on bind at this plus port_offset, in local Compose
+	Image       string    `yaml:"image"`      // a name in the release
+	ImageFrom   string    `yaml:"image_from"` // or this module setting names the image, for one no public release pins
+	Port        int       `yaml:"port"`       // its port in Compose
+	KubePort    int       `yaml:"kube_port"`  // its Service's port in Kubernetes
+	HostPort    int       `yaml:"host_port"`  // published on bind at this plus port_offset, in local Compose
 	PublicHost  string    `yaml:"public_host"`
 	RequiredEnv []string  `yaml:"required_env"`
 	Env         yaml.Node `yaml:"env"`         // both targets
@@ -191,6 +192,7 @@ type Ack struct {
 type ComposePart struct {
 	Volumes  yaml.Node `yaml:"volumes"`
 	Networks yaml.Node `yaml:"networks"`
+	Configs  yaml.Node `yaml:"configs"`
 }
 
 // KubePart is a module's Kustomize component and resources.
