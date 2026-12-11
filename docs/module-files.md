@@ -47,8 +47,10 @@ services:
     required_env: [DATABASE_URL, AUTH_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET]
     env: {...}             # both targets
     env_by_mode: {production: {...}}
+    env_by_target: {compose: {...}}  # what only one target needs, such as a harness's port
+    when: {setting: value} # runs only when its module's settings have these values
     compose: {...}         # the rest of the Compose service: healthcheck, volumes, depends_on, Compose-only environment
-    kubernetes: {kind: Deployment}   # where its wired env lands; skip: true for Compose-only services
+    kubernetes: {kind: Deployment, name: ..., container: ...}   # where its wired env lands; skip: true for Compose-only services
 
 compose:                   # top-level Compose keys: volumes, networks, configs
   volumes: {}
@@ -57,6 +59,9 @@ kubernetes:
   resources: [t10-knowledge/deploy/k8s]   # relative to expose.kubernetes.components
   components: []
   infra: {}                # infra: a kustomization applied when that infra is internal
+  own_namespaces: false    # true: its manifests name their own namespaces; they aren't moved into the deployment's
+  patches: []              # Kustomize patches as written, for what env can't say (replicas, Service types)
+  files: []                # rendered files to write beside the overlay, such as agent-routes.json
 ```
 
 ## References
@@ -76,7 +81,8 @@ Values may hold these references, and nothing else is evaluated:
 | `{list:modules}`, `{list:agents}`, `{list:agents_routed}`, `{list:replicas}`, `{list:grant_actions:svc}`, `{list:grant_audiences:svc}`, `{list:tool_servers}`, `{list:tool_module_servers}` | the shared lists, from what the modules that are on provide | the same |
 | `{mcp:server}`, `{mcp_server:server}`, `{tools}`, `{modules_mcp}`, `{router}` | where a harness reaches a server, directly or through the tool gateway | the same |
 | `{file:name}` | a rendered file: `clients.yaml`, `agent-routes.json`, `init-db.sql`, `permissions` | a ConfigMap |
-| `{bind}`, `{hostport:svc}`, `{dev}`, `{mode}`, `{name}`, `{ns}` | the config's values | the same |
+| `{bind}`, `{hostport:svc}`, `{dev}`, `{mode}`, `{name}`, `{ns}`, `{domain}` | the config's values | the same |
+| `{state}` | the state directory, for a file there such as the demo's quota file | the same |
 
 A value that is one reference to a whole number is written as a number, as Compose wants for `deploy.replicas`. A value that names something not deployed (`{mcp:memory}` with memory off) is left out, so the variable isn't set at all.
 
@@ -93,6 +99,10 @@ A value that is one reference to a whole number is written as a number, as Compo
 | `permissions` | Permission catalog files for auth-server |
 | `agents` | More agents in `agent-routes.json` |
 | `model`, `router`, `tools` | The model gateway, the agent router and the tool gateway, which the lists above route through when they're on |
+
+## Settings and secrets
+
+A setting may name `targets: [compose]`: it's checked and used only there, and a value referring to it on another target is left out. A secret is `{shape, dev, size}`; `public: true` makes one that's kept like a secret but may be written in the output (LiveKit's API key, a key's name); `kubernetes: {secret, key}` says which Secret holds it on a cluster with `infra.secrets: existing`, for workloads other than its owner. A harness's `pods` is how many StatefulSet replicas a cluster runs, each in the agent tables by pod name.
 
 ## Links
 

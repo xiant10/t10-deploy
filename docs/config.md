@@ -20,12 +20,16 @@ namespace: t10             # kubernetes only
 infra:
   postgres: internal       # or {url: "${PG}/{db}?sslmode=require"}, or {secret: t10-postgres} on kubernetes
   livekit: internal        # or {url: wss://livekit.example.com}
+  secrets: generated       # or, on kubernetes, existing: every workload reads its own Secret
 
 expose:
   compose: {bind: 127.0.0.1, port_offset: 20000}
   domain: example.com      # production: each web service at https://<host>.example.com
   public: {workbench: https://work.example.com}   # or name an address per service
   kubernetes: {components: ../..}                 # kubernetes: the folder holding the component repos
+
+images: {postgres: postgres:17-alpine}   # an image other than the release's
+local_builds: false                      # true: run <name>:<commit>, each release pin's local build
 
 modules:
   ti: on
@@ -45,11 +49,14 @@ module_paths: [../t10-ops/deploy]   # module files from other repos
 | `namespace` | `t10` | The Kubernetes namespace; in-cluster addresses use it |
 | `infra.postgres` | `internal` | `internal` runs Postgres; `url` names one, with `{db}` where each service's database goes; `secret` names an existing Kubernetes Secret with one key per database |
 | `infra.livekit` | `internal` | `internal` runs LiveKit with the `voice` module; `url` names one |
+| `infra.secrets` | `generated` | `generated`: t10-deploy makes the secrets t10 needs (dev values in local mode) and keeps them. `existing`, on kubernetes: every workload already reads its secrets from its own Secret, as a cluster set up by hand does, so the overlay sets none, except where a module says which other Secret holds one |
+| `images` | none | Image name to reference, in place of the release's pin |
+| `local_builds` | `false` | Run each release pin's local build, `<name>:<commit>`, as a cluster without registry access does; the release still decides the commit |
 | `expose.compose.bind` | `127.0.0.1` | The address published ports bind to |
 | `expose.compose.port_offset` | `20000` | Added to each service's base port: workbench's 8083 becomes 28083 |
 | `expose.domain` | none | Each web service's host is `<host>.<domain>`: `t10-auth`, `t10-workbench`, `t10-console`, `t10-livekit`. On kubernetes it also means an Ingress for each |
 | `expose.public` | none | A public address per service, instead of the domain |
-| `expose.kubernetes` | `loadbalancer` | `loadbalancer` publishes web services as LoadBalancer Services; `{domain, tls, components}` gives Ingress hosts. `tls: ingress` adds a TLS block; `edge` (default) leaves TLS to whatever is in front |
+| `expose.kubernetes` | `loadbalancer` | `loadbalancer` publishes web services as LoadBalancer Services; `{domain, tls, ingress, components}` gives Ingress hosts. `tls: ingress` adds a TLS block; `edge` (default) leaves TLS to whatever is in front; `ingress: false` renders no Ingress, where something else routes the hosts |
 | `modules` | core only | `on`, `off` or a map of the module's settings, which turns it on |
 | `module_paths` | none | Directories of module files, relative to this file |
 
@@ -80,7 +87,7 @@ The secrets t10 makes for itself (service accounts, session keys, signing and TO
 | Command | Does |
 | --- | --- |
 | `plan` | Checks, prints each module that is on with its reason and services, notes, warnings and errors. Writes and starts nothing. Exits 1 on an error, 0 with only warnings |
-| `render` | Every check `plan` runs; with none failing, writes the output under `.t10/` beside the file (compose) or `.t10/k8s/` (kubernetes), or `--out DIR`. `--file NAME` names the Compose file |
+| `render` | Every check `plan` runs; with none failing, writes the output under `.t10/` beside the file (compose) or `.t10/k8s/` (kubernetes), or `--out DIR`. `--file NAME` names the Compose file. `--check` (compose) renders in memory and fails, naming the files, when what's on disk differs |
 | `up` | `render`, then `docker compose -f <file> up -d --wait`, or `kubectl kustomize --load-restrictor LoadRestrictionsNone <dir> \| kubectl apply -f -` |
 | `modules` | Lists the catalog |
 
@@ -89,3 +96,7 @@ With the `./t10` wrapper, the renderer runs from its image; `./t10 up` renders i
 ## Host access
 
 On compose, the `sandbox` module mounts the Docker socket, which is root on the host: it needs `acknowledge: docker-socket`, and in production also `allow_in_production: true`. On kubernetes it runs each workspace as a Pod and needs neither.
+
+## On Kubernetes
+
+The overlay lists each module's manifests (`kubernetes.resources`) in a `base/` beside it that puts them in `namespace`, except a module whose manifests name their own namespaces (t10-sandbox's workspaces); then the modules' Kustomize components, the release's images, and the wired settings as patches, each targeting its workload by kind and name. On a cluster each harness's replicas are its StatefulSet's pods (`agent-pi-0`), and settings only Compose needs (a harness's port and instance, the gateway's providers and audit store) stay out. Files a module names for people, such as `files/agent-routes.json` for `agentctl import` on a new cluster, are written beside the overlay. Apply it with `kubectl kustomize --load-restrictor LoadRestrictionsNone <dir> | kubectl apply -f -`: with generated secrets, the overlay names a kustomization in the state directory, outside it.

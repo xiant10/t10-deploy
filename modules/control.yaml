@@ -20,6 +20,8 @@ links:
   - env:
       agent-pi:
         AGENT_CONTROL_URL: "{url:t10-agent-control}"
+        # A tenant's customization of the assistant.
+        AGENT_TENANT_CONFIG_URL: "{url:t10-agent-control}"
       ai-gateway-llm:
         AGENT_CONTROL_GATEWAY_KEY: "{secret:control_gateway}"
         AGENT_CONTROL_URL: "{url:t10-agent-control}"
@@ -91,3 +93,5 @@ services:
 
 kubernetes:
   resources: [t10-agent-control/deploy/k8s]
+  # The first routes, for a new cluster: agentctl import files/agent-routes.json.
+  files: [agent-routes.json]

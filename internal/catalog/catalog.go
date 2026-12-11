@@ -54,6 +54,7 @@ type Setting struct {
 	Default      any               `yaml:"default"`
 	Required     bool              `yaml:"required"`
 	RequiredWhen map[string]string `yaml:"required_when"` // another setting's value, or target: <target>
+	Targets      []string          `yaml:"targets"`       // the targets it applies to; all when empty
 	Doc          string            `yaml:"doc"`
 }
 
@@ -62,6 +63,18 @@ type SecretSpec struct {
 	Shape string `yaml:"shape"` // hex, base64, password, totp, signing-key, livekit-key, livekit-secret, token
 	Dev   string `yaml:"dev"`   // the fixed value in local mode
 	Size  int    `yaml:"size"`  // bytes, for hex, base64 and token
+	// Public: made once and kept like a secret, but not secret, so it may be
+	// written in the output, as LiveKit's API key (a key's name) is.
+	Public bool `yaml:"public"`
+	// Where a cluster whose workloads keep their own Secrets (infra.secrets:
+	// existing) holds it, for workloads other than its owner.
+	Kube *SecretRef `yaml:"kubernetes"`
+}
+
+// SecretRef is a key of a Kubernetes Secret.
+type SecretRef struct {
+	Secret string `yaml:"secret"`
+	Key    string `yaml:"key"`
 }
 
 // Account is a service account auth setup creates, with its secret.
@@ -123,6 +136,9 @@ type Harness struct {
 	Entry    yaml.Node `yaml:"entry"`   // the routes catalog's agent
 	Default  bool      `yaml:"default"` // the catalog's default_agent
 	Runtime  yaml.Node `yaml:"runtime"` // extra keys on its clients.yaml runtime, such as optional
+	// Pods is how many replicas its StatefulSet runs on a cluster, each a
+	// replica named after its pod (<name>-0, <name>-1), as session IDs carry it.
+	Pods int `yaml:"pods"`
 }
 
 // Runtime is a clients.yaml runtime that isn't a harness.
@@ -148,9 +164,10 @@ type Service struct {
 	HostPort    int               `yaml:"host_port"`  // published on bind at this plus port_offset, in local Compose
 	PublicHost  string            `yaml:"public_host"`
 	RequiredEnv []string          `yaml:"required_env"`
-	Env         yaml.Node         `yaml:"env"`         // both targets
-	EnvByMode   yaml.Node         `yaml:"env_by_mode"` // mode: env, both targets
-	Compose     yaml.Node         `yaml:"compose"`     // the rest of the Compose service
+	Env         yaml.Node         `yaml:"env"`           // both targets
+	EnvByMode   yaml.Node         `yaml:"env_by_mode"`   // mode: env, both targets
+	EnvByTarget yaml.Node         `yaml:"env_by_target"` // target: env, for what only one target needs
+	Compose     yaml.Node         `yaml:"compose"`       // the rest of the Compose service
 	OneShot     bool              `yaml:"one_shot"`
 	Accounts    bool              `yaml:"accounts"`  // gets every account's secret: auth setup
 	NoOffset    bool              `yaml:"no_offset"` // host_port is published as is
@@ -201,6 +218,14 @@ type KubePart struct {
 	Resources  []string          `yaml:"resources"`  // kustomizations, relative to the components folder
 	Components []string          `yaml:"components"` // Kustomize components, relative to the components folder
 	Infra      map[string]string `yaml:"infra"`      // infra: a kustomization applied when that infra is internal
+	Patches    []string          `yaml:"patches"`    // Kustomize patches, as written, for what env can't say (replicas, Service types)
+	// OwnNamespaces says its manifests name every object's namespace, some
+	// outside the deployment's (t10-sandbox's workspaces), so they're applied
+	// as they are rather than moved into the deployment's namespace.
+	OwnNamespaces bool `yaml:"own_namespaces"`
+	// Files are rendered files written beside the overlay for a person to use,
+	// such as agent-routes.json for agentctl import on a new cluster.
+	Files []string `yaml:"files"`
 }
 
 // Catalog is every module, by id.
@@ -359,6 +384,19 @@ func strictDecode(n *yaml.Node, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(out))
 	dec.KnownFields(true)
 	return dec.Decode(v)
+}
+
+// AppliesTo says whether a setting is used on a target.
+func (s Setting) AppliesTo(target string) bool {
+	if len(s.Targets) == 0 {
+		return true
+	}
+	for _, t := range s.Targets {
+		if t == target {
+			return true
+		}
+	}
+	return false
 }
 
 // SettingList returns the module's settings in file order.

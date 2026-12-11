@@ -45,12 +45,18 @@ provides:
       path: /mcp
       audience: t10-sandbox
       actions: [workspace:use]
+      via_tools: path
 
 links:
   - env:
       # Internet access for workspaces: the ceiling tenant admins choose under.
       t10-agent-control:
         WORKSPACE_NETWORK_CEILING: "{setting:network}"
+  - with: [tools]
+    env:
+      # The gateway runs a test chat's calls to it in full: its workspace is a throwaway of its own.
+      ai-gateway-tools:
+        TOOL_SIM_FORWARD: workspace
   - with: [control]
     env:
       t10-sandbox:
@@ -78,19 +84,21 @@ services:
     image: t10-sandbox
     port: 18260
     host_port: 8260
+    kubernetes: {kind: StatefulSet}
     required_env: [AUTH_ISSUER, DATABASE_URL, SANDBOX_CLIENT_SECRET]
     env:
       DATABASE_URL: "{db:sandbox}"
       AUTH_ISSUER: "{issuer:auth-server}"
       AUTH_URL: "{url:auth-server}"
       SANDBOX_CLIENT_SECRET: "{secret:t10_sandbox}"
+      # The runtime image every sandbox runs, pinned as the others are.
+      SANDBOX_IMAGE: "{image:t10-sandbox-runtime}"
     compose:
       restart: unless-stopped
       group_add: ["{setting:docker_gid}"]
       environment:
         SANDBOX_LISTEN_ADDR: ":18260"
         SANDBOX_DRIVER: docker
-        SANDBOX_IMAGE: "{image:t10-sandbox-runtime}"
         SANDBOX_DOCKER_NETWORK: t10-sandbox-egress
         SANDBOX_EGRESS_PROXY: http://t10-sandbox-egress:3128
         SANDBOX_BLOB_DIR: /data/snapshots
@@ -112,7 +120,7 @@ services:
   # proxy on an internal network that sandboxes with access join.
   t10-sandbox-egress:
     image: t10-sandbox
-    kubernetes: {skip: true}
+    kube_port: 3128
     env:
       DATABASE_URL: "{db:sandbox}"
       AUTH_ISSUER: "{issuer:auth-server}"
@@ -145,3 +153,5 @@ compose:
 
 kubernetes:
   resources: [t10-sandbox/deploy/k8s]
+  # Workspaces run as Pods in their own namespace, t10-sandboxes.
+  own_namespaces: true

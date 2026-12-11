@@ -147,6 +147,12 @@ func (p *Plan) checkSettings(m *catalog.Module) {
 	}
 	for _, s := range m.SettingList() {
 		path := fmt.Sprintf("modules.%s.%s", m.ID, s.Name)
+		if !s.AppliesTo(p.Config.Target) {
+			if _, set := given[s.Name]; set {
+				p.warnf("%s is only for %s; %s ignores it", path, strings.Join(s.Targets, ", "), p.Config.Target)
+			}
+			continue
+		}
 		v, ok := given[s.Name]
 		if !ok && s.Default != nil {
 			v, ok = s.Default, true
@@ -161,6 +167,9 @@ func (p *Plan) checkSettings(m *catalog.Module) {
 	}
 	// Required, and required when: checked after every value is known.
 	for _, s := range m.SettingList() {
+		if !s.AppliesTo(p.Config.Target) {
+			continue
+		}
 		path := fmt.Sprintf("modules.%s.%s", m.ID, s.Name)
 		need, why := s.Required, "is required"
 		if len(s.RequiredWhen) > 0 {
@@ -301,6 +310,9 @@ func (p *Plan) checkImages(m *catalog.Module) {
 		if p.Config.Target == "kubernetes" && s.Kube.Skip {
 			continue
 		}
+		if _, over := p.Config.Images[s.Image]; over {
+			continue
+		}
 		if _, ok := p.Release.Image(s.Image); !ok {
 			p.errorf("modules.%s: release %s has no %s image, which %s runs", m.ID, p.Release.Name, s.Image, s.Name)
 		}
@@ -351,6 +363,9 @@ func (p *Plan) checkTarget() {
 		if c.Mode == "production" && c.Infra.Postgres.Internal {
 			p.warnf("infra.postgres: internal runs one Postgres pod on a volume, which isn't production-grade; give an existing Secret instead")
 		}
+	}
+	if c.Target == "compose" && c.Infra.Secrets == "existing" {
+		p.errorf("infra.secrets: existing is for a Kubernetes cluster whose workloads read their own Secrets")
 	}
 	if c.Target == "compose" && c.Infra.Postgres.Secret != "" {
 		p.errorf("infra.postgres: a Secret is a Kubernetes object; on compose give url or internal")

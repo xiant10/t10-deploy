@@ -64,5 +64,7 @@ services:
         t10-memory:
           condition: service_healthy
 
+# On a cluster, ai-gateway's manifests hold all three roles, so the gateway
+# module applies this one's workload too; this module wires it.
 kubernetes:
-  resources: [ai-gateway/deploy/k8s/tools]
+  resources: []

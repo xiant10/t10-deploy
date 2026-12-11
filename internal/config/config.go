@@ -33,8 +33,10 @@ type Config struct {
 	Namespace   string
 	Infra       Infra
 	Expose      Expose
-	Modules     []ModuleChoice // in the file's order
-	ModulePaths []string       // absolute
+	Images      map[string]string // image name: reference, in place of the release's pin
+	LocalBuilds bool              // run each pinned commit's local build, <name>:<commit>, as `make images` tags it
+	Modules     []ModuleChoice    // in the file's order
+	ModulePaths []string          // absolute
 	Env         map[string]string
 }
 
@@ -50,6 +52,10 @@ type ModuleChoice struct {
 type Infra struct {
 	Postgres Endpoint
 	LiveKit  Endpoint
+	// Secrets is generated (t10-deploy makes and keeps them) or, on kubernetes,
+	// existing: each workload already reads its secrets from its own Secret, as
+	// a cluster set up by hand does, and the overlay sets none of them.
+	Secrets string
 }
 
 // Endpoint is internal (run here), a URL, or the name of an existing Kubernetes Secret.
@@ -66,6 +72,7 @@ type Expose struct {
 	Kubernetes string // kubernetes: loadbalancer or domain
 	Domain     string // production on either target: services get https hosts under it
 	TLS        string // kubernetes with a domain: edge (TLS ends before the cluster) or ingress
+	NoIngress  bool   // kubernetes with a domain: render no Ingress; something else routes the hosts
 	Public     map[string]string
 	Components string // kubernetes: the folder holding the component repos' checkouts
 }
@@ -84,7 +91,7 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Path, e.Msg)
 }
 
-var topKeys = []string{"name", "target", "mode", "release", "namespace", "infra", "expose", "modules", "module_paths"}
+var topKeys = []string{"name", "target", "mode", "release", "namespace", "infra", "expose", "images", "local_builds", "modules", "module_paths"}
 
 // Load reads a config and the .env beside it. The process environment wins over .env.
 func Load(path string) (*Config, error) {
@@ -121,7 +128,7 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 		Path: path, Dir: filepath.Dir(path), Env: env,
 		Name: strings.ReplaceAll(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), ".", "-"),
 		Mode: "local", Namespace: "t10",
-		Infra:  Infra{Postgres: Endpoint{Internal: true}, LiveKit: Endpoint{Internal: true}},
+		Infra:  Infra{Postgres: Endpoint{Internal: true}, LiveKit: Endpoint{Internal: true}, Secrets: "generated"},
 		Expose: Expose{Bind: "127.0.0.1", PortOffset: 20000, Kubernetes: "loadbalancer", TLS: "edge"},
 	}
 	top := doc.Content[0]
@@ -148,6 +155,14 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 			err = c.parseExpose(v)
 		case "modules":
 			err = c.parseModules(v)
+		case "local_builds":
+			if err = v.Decode(&c.LocalBuilds); err != nil {
+				err = &Error{"local_builds", v.Line, "want true or false"}
+			}
+		case "images":
+			if err = v.Decode(&c.Images); err != nil {
+				err = &Error{"images", v.Line, "want a map of image name to reference"}
+			}
 		case "module_paths":
 			var paths []string
 			if err = v.Decode(&paths); err != nil {
@@ -178,11 +193,19 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 }
 
 func (c *Config) parseInfra(n *yaml.Node) error {
-	if err := checkKeys(n, "infra", []string{"postgres", "livekit"}); err != nil {
+	if err := checkKeys(n, "infra", []string{"postgres", "livekit", "secrets"}); err != nil {
 		return err
 	}
 	for i := 0; i < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
+		if k.Value == "secrets" {
+			val, err := enum(v, "infra.secrets", []string{"generated", "existing"})
+			if err != nil {
+				return err
+			}
+			c.Infra.Secrets = val
+			continue
+		}
 		e, err := endpoint(v, "infra."+k.Value)
 		if err != nil {
 			return err
@@ -257,15 +280,17 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 				explicitLB = true
 				continue
 			}
-			if err := checkKeys(v, "expose.kubernetes", []string{"domain", "tls", "components"}); err != nil {
+			if err := checkKeys(v, "expose.kubernetes", []string{"domain", "tls", "components", "ingress"}); err != nil {
 				return err
 			}
 			var tls string
+			ingress := true
 			if err := v.Decode(&struct {
 				Domain     *string `yaml:"domain"`
 				TLS        *string `yaml:"tls"`
 				Components *string `yaml:"components"`
-			}{&c.Expose.Domain, &tls, &c.Expose.Components}); err != nil {
+				Ingress    *bool   `yaml:"ingress"`
+			}{&c.Expose.Domain, &tls, &c.Expose.Components, &ingress}); err != nil {
 				return &Error{"expose.kubernetes", v.Line, err.Error()}
 			}
 			if tls != "" {
@@ -274,6 +299,7 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 				}
 				c.Expose.TLS = tls
 			}
+			c.Expose.NoIngress = !ingress
 			if c.Expose.Domain != "" {
 				c.Expose.Kubernetes = "domain"
 			}

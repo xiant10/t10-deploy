@@ -24,8 +24,9 @@ import (
 // Value is a resolved setting.
 type Value struct {
 	Text   string
-	Secret bool // holds a secret: kept out of the output in production and on Kubernetes
-	Absent bool // names something that isn't deployed: the setting is left out
+	Secret bool   // holds a secret: kept out of the output in production and on Kubernetes
+	Absent bool   // names something that isn't deployed: the setting is left out
+	Ref    string // the secret, when the value is exactly one {secret:...}
 }
 
 // Wire resolves references for one plan and target.
@@ -112,6 +113,9 @@ func (w *Wire) Resolve(m *catalog.Module, s string) (Value, error) {
 		return v.Text
 	})
 	out.Text = text
+	if m := refRe.FindStringSubmatch(s); m != nil && m[0] == s && m[1] == "secret" {
+		out.Ref = m[2]
+	}
 	if w.Target == "kubernetes" && strings.Contains(text, "${") {
 		// Kubernetes has no step that fills ${NAME} in from .env: do it here.
 		out.Text, _ = w.P.Config.Expand(text)
@@ -178,11 +182,11 @@ func (w *Wire) ref(m *catalog.Module, kind, arg string) (Value, error) {
 			sum := sha256.Sum256([]byte(v))
 			return Value{Text: hex.EncodeToString(sum[:])}, nil
 		}
-		return Value{Text: v, Secret: true}, nil
+		return Value{Text: v, Secret: !w.secrets[arg].Public}, nil
 	case "db":
 		return w.db(arg)
 	case "image":
-		ref, ok := w.P.Release.Image(arg)
+		ref, ok := w.Image(arg)
 		if !ok {
 			return Value{}, fmt.Errorf("release %s has no %s", w.P.Release.Name, arg)
 		}
@@ -237,7 +241,7 @@ func (w *Wire) url(name string) (string, bool, error) {
 		return "", false, nil
 	}
 	if w.Target == "kubernetes" {
-		return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", name, w.P.Config.Namespace, ref.svc.KubePort), true, nil
+		return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", ref.svc.Kube.Name, w.P.Config.Namespace, ref.svc.KubePort), true, nil
 	}
 	return fmt.Sprintf("http://%s:%d", name, ref.svc.Port), true, nil
 }
@@ -353,7 +357,7 @@ func (w *Wire) setting(m *catalog.Module, arg string) (Value, error) {
 	if !ok {
 		return Value{}, fmt.Errorf("%s has no setting %s", id, name)
 	}
-	if !w.P.IsOn(id) {
+	if !w.P.IsOn(id) || !s.AppliesTo(w.Target) {
 		return Value{Absent: true}, nil
 	}
 	v, ok := w.P.Settings[id][name]
@@ -494,11 +498,9 @@ func (w *Wire) list(name, sub string) (Value, error) {
 		}
 	case "replicas": // the routers' replica tables: <agent>.<instance>=harness
 		for _, h := range w.Harnesses() {
-			u, _, err := w.url(h.Service)
-			if err != nil {
-				return Value{}, err
+			for _, r := range w.Replicas(h) {
+				parts = append(parts, h.Agent+"."+r[0]+"="+r[1])
 			}
-			parts = append(parts, h.Agent+"."+h.Instance+"="+u+h.Path)
 		}
 	case "grant_actions", "grant_audiences":
 		h := w.harness(sub)
@@ -523,10 +525,36 @@ func (w *Wire) list(name, sub string) (Value, error) {
 		}
 	case "tool_module_servers":
 		parts = w.moduleServers()
+	case "runtime_audiences": // a clients.yaml runtime's audiences, as ClientsYAML writes them
+		_, aud, err := w.RuntimeGrant(sub)
+		if err != nil {
+			return Value{}, err
+		}
+		parts = aud
 	default:
 		return Value{}, fmt.Errorf("unknown list %s", name)
 	}
 	return Value{Text: strings.Join(parts, ",")}, nil
+}
+
+// Replicas lists a harness's replicas as [instance, URL]: on Compose its one
+// instance; on a cluster each StatefulSet pod by name, at its own address.
+func (w *Wire) Replicas(h *catalog.Harness) [][2]string {
+	ref := w.services[h.Service]
+	if w.Target == "kubernetes" {
+		pods := h.Pods
+		if pods == 0 {
+			pods = 1
+		}
+		var out [][2]string
+		for i := 0; i < pods; i++ {
+			pod := fmt.Sprintf("%s-%d", ref.svc.Kube.Name, i)
+			out = append(out, [2]string{pod, fmt.Sprintf("http://%s.%s.%s.svc.cluster.local:%d%s", pod, ref.svc.Kube.Name, w.P.Config.Namespace, ref.svc.KubePort, h.Path)})
+		}
+		return out
+	}
+	u, _, _ := w.url(h.Service)
+	return [][2]string{{h.Instance, u + h.Path}}
 }
 
 func (w *Wire) harness(service string) *catalog.Harness {
@@ -622,6 +650,11 @@ func (w *Wire) Env(name string) ([]EnvVar, error) {
 		return nil, err
 	}
 	if n := modeEnv(&ref.svc.EnvByMode, w.P.Config.Mode); n != nil {
+		if err := add(ref.mod, n); err != nil {
+			return nil, err
+		}
+	}
+	if n := modeEnv(&ref.svc.EnvByTarget, w.Target); n != nil {
 		if err := add(ref.mod, n); err != nil {
 			return nil, err
 		}
@@ -738,8 +771,28 @@ func (w *Wire) ImageRef(name string) string {
 	if ref.svc.Image == "" {
 		return ""
 	}
-	pin, _ := w.P.Release.Image(ref.svc.Image)
+	pin, _ := w.Image(ref.svc.Image)
 	return pin
+}
+
+// Image is an image's reference: the config's override, or the release's pin.
+func (w *Wire) Image(name string) (string, bool) {
+	if ref, ok := w.P.Config.Images[name]; ok {
+		return ref, true
+	}
+	ref, ok := w.P.Release.Image(name)
+	if ok && w.P.Config.LocalBuilds {
+		if i := strings.LastIndex(ref, ":sha-"); i >= 0 {
+			return name + ":" + ref[i+len(":sha-"):], true
+		}
+	}
+	return ref, ok
+}
+
+// SecretSpec returns the spec of a secret a module that is on declares.
+func (w *Wire) SecretSpec(name string) (catalog.SecretSpec, bool) {
+	s, ok := w.secrets[name]
+	return s, ok
 }
 
 // Config returns the plan's config.

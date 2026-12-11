@@ -104,15 +104,6 @@ func (w *Wire) ClientsYAML() ([]byte, error) {
 	runtimes := &yaml.Node{Kind: yaml.SequenceNode}
 	tools := w.provided(func(p catalog.Provides) *catalog.Endpoint { return p.Tools })
 	model := w.provided(func(p catalog.Provides) *catalog.Endpoint { return p.Model })
-	router := w.provided(func(p catalog.Provides) *catalog.Endpoint { return p.Router })
-	type grant struct{ actions, audiences []string }
-	harnessGrants := map[string]grant{}
-	var harnessOrder []string
-	for _, h := range w.Harnesses() {
-		a, au := w.Grant(h)
-		harnessGrants[h.Audience] = grant{a, au}
-		harnessOrder = append(harnessOrder, h.Audience)
-	}
 	for _, m := range w.P.Modules() {
 		// Module runtimes that aren't harnesses: the union of every harness that is on.
 		for _, rt := range m.Provides.Runtimes {
@@ -120,27 +111,14 @@ func (w *Wire) ClientsYAML() ([]byte, error) {
 			n.HeadComment = rt.Comment
 			add(n, "name", scalar(rt.Name))
 			copyKeys(n, &rt.Extra)
-			actions, audiences := rt.Actions, rt.Audiences
-			if rt.Of == "harnesses" {
-				actions, audiences = nil, nil
-				if rt.Router && router != nil && w.Has(router.Service) {
-					audiences = append(audiences, router.Audience)
-				}
-				audiences = appendNew(audiences, harnessOrder...)
-				for _, h := range harnessOrder {
-					g := harnessGrants[h]
-					actions = appendNew(actions, g.actions...)
-					audiences = appendNew(audiences, g.audiences...)
-				}
-				actions = without(actions, rt.Exclude)
-			}
-			audiences = appendNew(audiences, w.runtimeAudiences(rt.Name)...)
+			actions, audiences := w.runtimeGrant(rt)
 			add(n, "actions", flow(actions))
 			add(n, "audiences", flow(audiences))
 			runtimes.Content = append(runtimes.Content, n)
 		}
 		if h := m.Provides.Harness; h != nil && w.Has(h.Service) {
-			g := harnessGrants[h.Audience]
+			a, au := w.Grant(h)
+			g := struct{ actions, audiences []string }{a, au}
 			n := mapping()
 			add(n, "name", scalar(h.Audience))
 			copyKeys(n, &h.Runtime)
@@ -166,6 +144,43 @@ func (w *Wire) ClientsYAML() ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// runtimeGrant is a module runtime's actions and audiences: as written, or,
+// for of: harnesses, the union of every harness that is on, less what it
+// excludes; then what other modules add to it.
+func (w *Wire) runtimeGrant(rt catalog.Runtime) (actions, audiences []string) {
+	actions, audiences = rt.Actions, rt.Audiences
+	if rt.Of == "harnesses" {
+		actions, audiences = nil, nil
+		router := w.provided(func(p catalog.Provides) *catalog.Endpoint { return p.Router })
+		if rt.Router && router != nil && w.Has(router.Service) {
+			audiences = append(audiences, router.Audience)
+		}
+		for _, h := range w.Harnesses() {
+			audiences = appendNew(audiences, h.Audience)
+		}
+		for _, h := range w.Harnesses() {
+			a, au := w.Grant(h)
+			actions = appendNew(actions, a...)
+			audiences = appendNew(audiences, au...)
+		}
+		actions = without(actions, rt.Exclude)
+	}
+	return actions, appendNew(append([]string{}, audiences...), w.runtimeAudiences(rt.Name)...)
+}
+
+// RuntimeGrant is a module runtime's actions and audiences, by name.
+func (w *Wire) RuntimeGrant(name string) (actions, audiences []string, err error) {
+	for _, m := range w.P.Modules() {
+		for _, rt := range m.Provides.Runtimes {
+			if rt.Name == name {
+				a, au := w.runtimeGrant(rt)
+				return a, au, nil
+			}
+		}
+	}
+	return nil, nil, fmt.Errorf("no runtime %s is on", name)
 }
 
 func (w *Wire) runtimeAudiences(name string) []string {
@@ -207,8 +222,11 @@ func (w *Wire) RoutesJSON() ([]byte, error) {
 			if pool.Kind == 0 {
 				pool = mapping()
 			}
+			_ = u
 			replicas := mapping()
-			add(replicas, h.Instance, scalar(u+h.Path))
+			for _, r := range w.Replicas(h) {
+				add(replicas, r[0], scalar(r[1]))
+			}
 			setKey(pool, "replicas", replicas)
 			add(pools, h.Agent, pool)
 			entry := deepCopy(&h.Entry)

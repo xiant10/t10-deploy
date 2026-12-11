@@ -114,8 +114,19 @@ func TestComposeRequiredRefWarns(t *testing.T) {
 	if !hasLine(p.Warnings, "LLM_API_KEY isn't set here") {
 		t.Fatalf("warnings %v", p.Warnings)
 	}
-	k := mkPlanEnv(t, "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n", nil)
-	wantError(t, k, "LLM_API_KEY isn't set")
+	// A cluster has nothing to fill ${NAME:?...} in later, so it's required there.
+	k := mkPlanEnv(t, "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n"+modules(`  knowledge:
+    vectors: qdrant
+    qdrant_url: http://q
+    qdrant_api_key: "${QK:?set QK}"
+    embedding_url: http://e
+    embedding_api_key: "${EK:-e}"
+    embedding_provider_model: m
+    embedding_dimensions: 3
+`), nil)
+	wantError(t, k, "QK isn't set")
+	// And core's model settings are Compose's alone: a cluster doesn't ask for them.
+	ok(t, mkPlanEnv(t, "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n", nil))
 }
 
 func TestProductionNeedsPublicAddresses(t *testing.T) {
@@ -376,8 +387,9 @@ func TestMemoryWithoutTi(t *testing.T) {
 	if !strings.Contains(env(t, w, "workbench")["MODULE_URLS"], "memory=") || env(t, w, "t10-collab")["GROUP_READERS"] != "t10-memory" {
 		t.Fatal("memory's links")
 	}
-	if strings.Contains(env(t, w, "agent-pi")["GRANT_AUDIENCES"], "t10-memory") {
-		t.Fatal("agent-pi doesn't use memory")
+	// Pi reaches memory only through the tool gateway's /mcp/modules, which is off here.
+	if e := env(t, w, "agent-pi"); e["MODULES_MCP_URL"] != "" || e["TOOL_GATEWAY_URL"] != "" {
+		t.Fatalf("agent-pi has a modules route with no tool gateway: %v", e)
 	}
 }
 
@@ -872,6 +884,39 @@ services:
 		}
 		if tc.want && env(t, w, "sometimes")["QUOTA_FILE"] != "/state/quota.env" {
 			t.Fatal("{state}")
+		}
+	}
+}
+
+// local_builds runs each pinned commit's local build, so a cluster and the
+// release share one pin set.
+func TestLocalBuilds(t *testing.T) {
+	p := mkPlan(t, "local_builds: true\nimages: {postgres: postgres:17-alpine}\n")
+	ok(t, p)
+	w := wire.New(p, secrets.Local(), "x")
+	if ref, _ := w.Image("workbench"); ref != "workbench:07fe21f" {
+		t.Fatalf("workbench %s", ref)
+	}
+	if ref, _ := w.Image("postgres"); ref != "postgres:17-alpine" {
+		t.Fatalf("postgres %s", ref)
+	}
+}
+
+// Moving one pin in a release changes a Compose output and a cluster's alike.
+func TestOnePinSet(t *testing.T) {
+	rel, _ := fs.ReadFile(t10deploy.Releases(), release0+".yaml")
+	moved := strings.Replace(strings.Replace(string(rel), "release: "+release0, "release: moved", 1), "workbench:sha-07fe21f", "workbench:sha-1234567", 1)
+	rels := fstest.MapFS{"moved.yaml": {Data: []byte(moved)}}
+	for _, y := range []string{"target: compose\n", "target: kubernetes\nlocal_builds: true\nexpose:\n  kubernetes: {components: /tmp}\n"} {
+		c, _ := config.Parse([]byte(y+"release: moved\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+		p, err := Check(c, Options{Releases: rels})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok(t, p)
+		ref, _ := wire.New(p, secrets.Local(), "x").Image("workbench")
+		if !strings.HasSuffix(ref, "1234567") {
+			t.Errorf("%s: workbench %s", strings.SplitN(y, "\n", 2)[0], ref)
 		}
 	}
 }

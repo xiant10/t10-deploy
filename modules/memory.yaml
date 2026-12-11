@@ -30,11 +30,12 @@ links:
       # Who may read who is on which work group: t10-memory, for team memory.
       t10-collab:
         GROUP_READERS: t10-memory
-      # The business permission catalog: each module that checks entitlements has its file here.
-      auth-server:
-        AUTH_PERMISSIONS_DIR: /etc/t10-auth/permissions
+    # The business permission catalog: each module that checks entitlements has
+    # its file here. On a cluster, the catalog components fill auth-server's.
     compose:
       auth-server:
+        environment:
+          AUTH_PERMISSIONS_DIR: /etc/t10-auth/permissions
         volumes:
           - "{file:permissions}:/etc/t10-auth/permissions:ro"
 
@@ -66,3 +67,5 @@ services:
 
 kubernetes:
   resources: [t10-memory/deploy/k8s]
+  # Memory's business roles, for auth-server's permission catalog.
+  components: [deploy/k8s/catalog/memory]

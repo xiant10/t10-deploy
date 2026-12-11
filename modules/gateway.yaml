@@ -8,24 +8,31 @@ order: 10
 
 settings:
   fast_model:
+    targets: [compose]
     default: "${FAST_MODEL_NAME:-gpt-4o-mini}"
     doc: The provider's model behind the alias fast.
   smart_model:
+    targets: [compose]
     default: "${SMART_MODEL_NAME:-gpt-4o}"
     doc: The provider's model behind the alias smart.
   fast_provider:
+    targets: [compose]
     default: "${FAST_PROVIDER:-}"
     doc: A provider in the gateway image's config.llm.yaml for fast; empty is the core model endpoint.
   smart_provider:
+    targets: [compose]
     default: "${SMART_PROVIDER:-}"
     doc: The same for smart, such as vendor-anthropic.
   anthropic_base_url:
+    targets: [compose]
     default: "${VENDOR_ANTHROPIC_BASE_URL:-}"
     doc: The Anthropic-compatible vendor, for vendor-anthropic.
   anthropic_api_key:
+    targets: [compose]
     type: secret
     default: "${VENDOR_ANTHROPIC_API_KEY:-}"
   dashscope_api_key:
+    targets: [compose]
     type: secret
     default: "${DASHSCOPE_API_KEY:-dev-dummy-dashscope-key}"
     doc: Voice messages' speech to text goes through the gateway to DashScope, with this key.
@@ -38,7 +45,7 @@ settings:
 databases: [ai_gateway]
 
 secrets:
-  gateway_default: {shape: hex, dev: dev-gateway-api-key}
+  gateway_default: {shape: hex, dev: dev-gateway-api-key, kubernetes: {secret: ai-gateway-llm, key: GATEWAY_DEFAULT_API_KEY}}
   ai_gateway: {shape: hex, dev: dev-only-ai-gateway-service-secret-change-me}
   ai_gateway_llm: {shape: hex, dev: dev-only-ai-gateway-llm-service-secret-change-me}
   audit: {shape: hex, dev: dev-audit-key}
@@ -88,12 +95,15 @@ services:
       AUTH_ISSUER: "{issuer:auth-server}"
       AUTH_URL: "{url:auth-server}"
       AI_GATEWAY_LLM_CLIENT_SECRET: "{secret:ai_gateway_llm}"
-      MODEL_KEYS_CACHE: /app/data/model-keys-feed.json
       DASHSCOPE_API_KEY: "{setting:dashscope_api_key}"
       AUDIT_CONSOLE_KEY: "{secret:audit}"
-      # Model-call audit goes to Postgres, where it survives the container.
-      AUDIT_STORE: postgres
-      AUDIT_DATABASE_URL: "{db:ai_gateway}"
+    # A cluster keeps its providers, audit store and caches in its own config.
+    env_by_target:
+      compose:
+        # Model-call audit goes to Postgres, where it survives the container.
+        AUDIT_STORE: postgres
+        AUDIT_DATABASE_URL: "{db:ai_gateway}"
+        MODEL_KEYS_CACHE: /app/data/model-keys-feed.json
     compose:
       restart: unless-stopped
       # The image's own config.llm.yaml. Audit, the debug capture and control's last

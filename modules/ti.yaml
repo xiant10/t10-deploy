@@ -74,9 +74,11 @@ services:
     host_port: 8130
     required_env: [AUTH_ISSUER, JWT_JWKS_URL, AUTH_CLIENT_SECRET, LLM_BASE_URL]
     kubernetes: {kind: StatefulSet}
+    env_by_target:
+      compose:
+        AGENT_INSTANCE_ID: agent-ti-0
     env:
       DEFAULT_AGENT: ti
-      AGENT_INSTANCE_ID: agent-ti-0
       AUTH_ISSUER: "{issuer:auth-server}"
       AUTH_URL: "{url:auth-server}"
       JWT_JWKS_URL: "{url:auth-server}/.well-known/jwks.json"

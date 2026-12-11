@@ -6,9 +6,11 @@ summary: Workbench, sign-in, tasks and the Pi Assistant, calling your model prov
 
 settings:
   model_base_url:
+    targets: [compose]
     default: "${LLM_BASE_URL:?copy .env.example to .env and set it}"
     doc: Any OpenAI-compatible endpoint with streaming and tool calls.
   model_api_key:
+    targets: [compose]
     type: secret
     default: "${LLM_API_KEY:?copy .env.example to .env and set it}"
     doc: Your provider's key.
@@ -16,9 +18,11 @@ settings:
     default: "${LLM_API:-chat-completions}"
     doc: chat-completions, or anthropic-messages for a Messages API endpoint.
   fast_model:
+    targets: [compose]
     default: "${FAST_MODEL_ID:-gpt-4o-mini}"
     doc: The provider's name for the fast model. With the gateway on, the gateway's settings name it instead.
   smart_model:
+    targets: [compose]
     default: "${SMART_MODEL_ID:-gpt-4o}"
     doc: The provider's name for the smart model, which serves chat.
   admin:
@@ -69,7 +73,8 @@ provides:
     service: agent-pi
     audience: agent-pi
     actions: [agent:use, work:read, work:propose, work:act, work:apply]
-    uses: [collab]
+    # Memory only through the tool gateway's /mcp/modules: agent-pi has no URL of its own for it.
+    uses: [collab, knowledge, memory]
     default: true
     pool:
       state: active
@@ -192,6 +197,8 @@ services:
       AUTH_TOTP_KEY: "{secret:totp_key}"
       DATABASE_URL: "{db:auth}"
     env_by_mode:
+      local:
+        AUTH_TRUST_PROXY: "false"
       production:
         AUTH_TRUST_PROXY: "true"
         AUTH_SIGNING_KEY_CURRENT: "{secret:signing_key}"
@@ -236,12 +243,18 @@ services:
     port: 9800
     kube_port: 18100
     host_port: 9800
-    required_env: [JWT_JWKS_URL, JWT_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET, LLM_BASE_URL, LLM_API_KEY]
+    # LLM_BASE_URL and LLM_API_KEY too: on Compose from the model settings (Compose
+    # refuses to start without them), with the gateway from it, and on a cluster
+    # without the gateway from agent-pi's own Secret.
+    required_env: [JWT_JWKS_URL, JWT_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET]
     kubernetes: {kind: StatefulSet}
+    # On a cluster the StatefulSet names each replica after its pod.
+    env_by_target:
+      compose:
+        PORT: "9800"
+        AGENT_INSTANCE_ID: quickstart-0
     env:
-      PORT: "9800"
       AGENT_CONFIG: /app/apps/assistant/config/agent.json
-      AGENT_INSTANCE_ID: quickstart-0
       AUTH_KIND: jwt
       JWT_JWKS_URL: "{url:auth-server}/.well-known/jwks.json"
       JWT_ISSUER: "{issuer:auth-server}"
@@ -255,6 +268,9 @@ services:
       GRANT_ACTIONS: "{list:grant_actions:agent-pi}"
       GRANT_AUDIENCES: "{list:grant_audiences:agent-pi}"
       COLLAB_MCP_URL: "{mcp:collab}"
+      KNOWLEDGE_MCP_URL: "{mcp:knowledge}"
+      MODULES_MCP_URL: "{modules_mcp}"
+      TOOL_GATEWAY_URL: "{tools}"
       # A provider directly, so no user or tenant ID leaves with a model call.
       LLM_IDENTITY_HEADERS: none
       LLM_BASE_URL: "{setting:model_base_url}"
@@ -318,5 +334,8 @@ compose:
     agent-data: {}
 
 kubernetes:
-  resources: [workspace/deploy/k8s/core]
-  infra: {postgres: workspace/deploy/k8s/infra/postgres}
+  # The workspace's own folder, beside the component repos.
+  resources: [deploy/k8s/core]
+  # Collab's business roles, for auth-server's permission catalog.
+  components: [deploy/k8s/catalog/collab]
+  infra: {postgres: deploy/k8s/infra/postgres}

@@ -30,9 +30,28 @@ func fixtures(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	// Each module's workloads go in its first resource; a module with none of its
+	// own (tools, inside ai-gateway's manifests) puts them in a needed module's.
+	extra := map[string][]string{}
 	for _, id := range cat.IDs() {
 		m := cat.Modules[id]
-		var main []string // the module's own workloads go in its first resource
+		if len(m.Kubernetes.Resources) > 0 {
+			continue
+		}
+		for _, need := range m.Needs() {
+			if r := cat.Modules[need].Kubernetes.Resources; len(r) > 0 {
+				for _, s := range m.ServiceList() {
+					if !s.Kube.Skip && s.Infra == "" {
+						extra[r[0]] = append(extra[r[0]], workload(s.Service, s.Name))
+					}
+				}
+				break
+			}
+		}
+	}
+	for _, id := range cat.IDs() {
+		m := cat.Modules[id]
+		var main []string
 		for _, s := range m.ServiceList() {
 			if s.Kube.Skip || s.Infra != "" {
 				continue
@@ -45,6 +64,7 @@ func fixtures(t *testing.T) string {
 				for _, name := range main {
 					docs = append(docs, workload(m.Service(name), name))
 				}
+				docs = append(docs, extra[p]...)
 			}
 			if len(docs) == 0 {
 				docs = append(docs, fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s-extra}\n", filepath.Base(p)))
@@ -53,7 +73,8 @@ func fixtures(t *testing.T) string {
 			write(filepath.Join(root, p, "kustomization.yaml"), "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [manifests.yaml]\n")
 		}
 		for _, p := range m.Kubernetes.Components {
-			write(filepath.Join(root, p, "kustomization.yaml"), "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nconfigMapGenerator:\n  - {name: fixture-component, literals: [a=b]}\n")
+			name := "fixture-" + strings.NewReplacer("/", "-", ".", "-").Replace(p)
+			write(filepath.Join(root, p, "kustomization.yaml"), "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nconfigMapGenerator:\n  - {name: "+name+", literals: [a=b]}\n")
 		}
 		for infra, p := range m.Kubernetes.Infra {
 			var docs []string
@@ -80,7 +101,7 @@ func workload(s *catalog.Service, name string) string {
 	}
 	return fmt.Sprintf(`apiVersion: apps/v1
 kind: %s
-metadata: {name: %s}
+metadata: {name: %s, namespace: t10}
 spec:
   selector: {matchLabels: {app: %s}}
   template:
@@ -94,12 +115,12 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: %s}
+metadata: {name: %s, namespace: t10}
 spec:
   type: ClusterIP
   selector: {app: %s}
   ports: [{port: %d}]
-`, s.Kube.Kind, s.Kube.Name, name, name, s.Kube.Container, image, name, name, port)
+`, s.Kube.Kind, s.Kube.Name, name, name, s.Kube.Container, image, s.Kube.Name, name, port)
 }
 
 func kubectl(t *testing.T) {

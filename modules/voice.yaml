@@ -7,33 +7,42 @@ order: 90
 
 settings:
   stt:
+    targets: [compose]
     type: enum
     values: [openai, qwen]
     default: openai
     doc: Speech to text for calls.
   tts:
+    targets: [compose]
     type: enum
     values: [openai, qwen]
     default: openai
     doc: Text to speech for calls.
   speech_api_key:
+    targets: [compose]
     type: secret
     default: "${OPENAI_SPEECH_API_KEY:-${LLM_API_KEY:-dev-dummy-key}}"
     doc: The key for openai speech; the model key when unset.
   speech_base_url:
+    targets: [compose]
     default: "${OPENAI_SPEECH_BASE_URL:-https://api.openai.com/v1}"
   stt_model:
+    targets: [compose]
     default: "${OPENAI_STT_MODEL:-gpt-4o-mini-transcribe}"
   tts_model:
+    targets: [compose]
     default: "${OPENAI_TTS_MODEL:-gpt-4o-mini-tts}"
   voice:
+    targets: [compose]
     default: "${QWEN_TTS_VOICE:-${OPENAI_TTS_VOICE:-alloy}}"
     doc: The voice, one the TTS has - alloy for OpenAI, Cherry for qwen.
   dashscope_api_key:
+    targets: [compose]
     type: secret
     default: "${DASHSCOPE_API_KEY:-dev-dummy-dashscope-key}"
     doc: The key for qwen speech.
   tts_timeout_ms:
+    targets: [compose]
     default: "${TTS_TIMEOUT_MS:-8000}"
     doc: How long one sentence's speech may take.
   speech_via_gateway:
@@ -42,7 +51,7 @@ settings:
     doc: true sends calls' speech through ai-gateway-llm's realtime proxy, which picks each call's key by tenant.
 
 secrets:
-  livekit_key: {shape: livekit-key, dev: devkey}
+  livekit_key: {shape: livekit-key, dev: devkey, public: true}
   livekit_secret: {shape: livekit-secret, dev: change-me-to-a-32-plus-character-secret}
   livekit_agent: {shape: hex, dev: dev-only-t10-livekit-agent-secret-change-me}
 
@@ -68,6 +77,10 @@ links:
         LIVEKIT_API_SECRET: "{secret:livekit_secret}"
       workbench:
         LIVEKIT_URL: "{ws_public:livekit-server}"
+  - with: [control]
+    env:
+      t10-livekit-agent:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
   - with: [gateway]
     when: {speech_via_gateway: "true"}
     env:
@@ -83,10 +96,14 @@ services:
     host_port: 8890
     no_offset: true
     public_host: t10-livekit
-    # On a cluster, the infra kustomization runs it; its keys are patched in.
-    env:
-      LIVEKIT_KEYS: "{secret:livekit_key}: {secret:livekit_secret}"
-      LIVEKIT_CONFIG: "rtc: {tcp_port: 8891, udp_port: 8892}"
+    # On a cluster, the infra kustomization runs it, as the Service livekit.
+    kube_port: 18200
+    kubernetes: {name: livekit, container: livekit}
+    # On a cluster the infra kustomization configures it.
+    env_by_target:
+      compose:
+        LIVEKIT_KEYS: "{secret:livekit_key}: {secret:livekit_secret}"
+        LIVEKIT_CONFIG: "rtc: {tcp_port: 8891, udp_port: 8892}"
     compose:
       restart: unless-stopped
       command: ["--bind", "0.0.0.0", "--node-ip=127.0.0.1"]
@@ -102,6 +119,7 @@ services:
 
   t10-livekit-agent:
     image: t10-livekit-agent
+    kube_port: 18210
     required_env: [LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AUTH_URL, AUTH_CLIENT_SECRET]
     env:
       LIVEKIT_URL: "{ws:livekit-server}"
@@ -136,4 +154,4 @@ services:
 
 kubernetes:
   resources: [t10-livekit-agent/deploy/k8s]
-  infra: {livekit: workspace/deploy/k8s/infra/livekit}
+  infra: {livekit: deploy/k8s/infra/livekit}

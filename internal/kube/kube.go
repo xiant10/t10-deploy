@@ -47,7 +47,13 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 		return filepath.ToSlash(r), nil
 	}
 
-	var resources, components []string
+	// Module manifests go in base/, which puts them in the namespace (some name
+	// none); those that name their own, and the overlay's own objects, stay here.
+	baseRel := func(p string) (string, error) {
+		r, err := filepath.Rel(filepath.Join(o.OutDir, "base"), filepath.Join(c.Expose.Components, p))
+		return filepath.ToSlash(r), err
+	}
+	var resources, components, base []string
 	seen := map[string]bool{}
 	for _, m := range w.P.Modules() {
 		paths := append([]string{}, m.Kubernetes.Resources...)
@@ -58,14 +64,23 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 			paths = append(paths, p)
 		}
 		for _, p := range paths {
-			r, err := rel(p)
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if m.Kubernetes.OwnNamespaces {
+				r, err := rel(p)
+				if err != nil {
+					return nil, err
+				}
+				resources = append(resources, r)
+				continue
+			}
+			r, err := baseRel(p)
 			if err != nil {
 				return nil, err
 			}
-			if !seen[r] {
-				seen[r] = true
-				resources = append(resources, r)
-			}
+			base = append(base, r)
 		}
 		for _, p := range m.Kubernetes.Components {
 			r, err := rel(p)
@@ -90,6 +105,17 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 		list := seq()
 		for _, e := range env {
 			item := mapping()
+			if e.Value.Secret && c.Infra.Secrets == "existing" {
+				// The workload's own Secret holds it, or the secret says whose does.
+				spec, _ := w.SecretSpec(e.Value.Ref)
+				if e.Value.Ref == "" || spec.Kube == nil {
+					continue
+				}
+				add(item, "name", str(e.Key.Value))
+				add(item, "valueFrom", secretRef(spec.Kube.Secret, spec.Kube.Key))
+				list.Content = append(list.Content, item)
+				continue
+			}
 			add(item, "name", str(e.Key.Value))
 			switch {
 			case strings.HasPrefix(e.Value.Text, "secret:") && e.Value.Secret:
@@ -104,6 +130,9 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 				add(item, "value", quoted(e.Value.Text))
 			}
 			list.Content = append(list.Content, item)
+		}
+		if len(list.Content) == 0 {
+			continue
 		}
 		container := mapping()
 		add(container, "name", str(svc.Kube.Container))
@@ -120,8 +149,11 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 		}
 		switch c.Expose.Kubernetes {
 		case "loadbalancer":
-			patches = append(patches, servicePatch(name, c.Namespace))
+			patches = append(patches, servicePatch(svc.Kube.Name, c.Namespace))
 		case "domain":
+			if c.Expose.NoIngress {
+				continue
+			}
 			ingress = append(ingress, ingressFor(name, c.Namespace, svc.PublicHost+"."+c.Expose.Domain, svc.KubePort, c.Expose.TLS == "ingress"))
 		}
 	}
@@ -172,23 +204,22 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 		resources = append(resources, filepath.ToSlash(r))
 	}
 
-	// Rendered files (clients.yaml, agent-routes.json, permissions) as ConfigMaps.
+	// Files a module names for people to use, written beside the overlay.
+	for _, m := range w.P.Modules() {
+		for _, f := range m.Kubernetes.Files {
+			if _, err := w.Resolve(m, "{file:"+f+"}"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// Rendered files, beside the overlay for people to use; nothing in the
+	// cluster mounts them (auth-server's clients.yaml is in its image there).
 	files, err := w.RenderFiles()
 	if err != nil {
 		return nil, err
 	}
-	var gens []*yaml.Node
-	byMap := map[string][]string{}
 	for _, f := range files {
 		res.Files[filepath.Join("files", f.Name)] = f.Data
-		cm := "t10-" + strings.TrimSuffix(strings.SplitN(f.Name, "/", 2)[0], filepath.Ext(f.Name))
-		byMap[cm] = append(byMap[cm], filepath.ToSlash(filepath.Join("files", f.Name)))
-	}
-	for _, cm := range sortedKeys(byMap) {
-		g := mapping()
-		add(g, "name", str(cm))
-		add(g, "files", flowSeq(byMap[cm]...))
-		gens = append(gens, g)
 	}
 
 	k := mapping()
@@ -196,26 +227,52 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 		filepath.Base(c.Path), c.Mode, w.P.Release.Name, strings.Join(w.P.On, ", "))
 	add(k, "apiVersion", str("kustomize.config.k8s.io/v1beta1"))
 	add(k, "kind", str("Kustomization"))
-	add(k, "namespace", str(c.Namespace))
+	// No namespace here: base/ sets it for the modules' manifests, a module that
+	// names its own keeps them (t10-sandbox's workspaces live in another), and
+	// what this overlay adds names its own.
+	if len(base) > 0 {
+		b := mapping()
+		b.HeadComment = "Written by t10-deploy: the modules' manifests, in the deployment's namespace."
+		add(b, "apiVersion", str("kustomize.config.k8s.io/v1beta1"))
+		add(b, "kind", str("Kustomization"))
+		add(b, "namespace", str(c.Namespace))
+		add(b, "resources", flowSeqBlock(base))
+		var bb bytes.Buffer
+		if err := encode(&bb, b); err != nil {
+			return nil, err
+		}
+		res.Files["base/kustomization.yaml"] = bb.Bytes()
+		resources = append([]string{"base"}, resources...)
+	}
 	add(k, "resources", flowSeqBlock(resources))
 	if len(components) > 0 {
 		add(k, "components", flowSeqBlock(components))
 	}
-	if len(gens) > 0 {
-		add(k, "configMapGenerator", &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: gens})
-	}
 	if imgs := images(w); len(imgs.Content) > 0 {
 		add(k, "images", imgs)
 	}
-	if len(patches) > 0 {
+	var raw []string
+	for _, m := range w.P.Modules() {
+		raw = append(raw, m.Kubernetes.Patches...)
+	}
+	if len(patches) > 0 || len(raw) > 0 {
 		ps := seq()
 		for _, p := range patches {
 			var buf bytes.Buffer
 			if err := encode(&buf, p); err != nil {
 				return nil, err
 			}
-			item := mapping()
-			add(item, "patch", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: buf.String(), Style: yaml.LiteralStyle})
+			item, err := patchItem(buf.String())
+			if err != nil {
+				return nil, err
+			}
+			ps.Content = append(ps.Content, item)
+		}
+		for _, r := range raw {
+			item, err := patchItem(strings.TrimRight(r, "\n") + "\n")
+			if err != nil {
+				return nil, err
+			}
 			ps.Content = append(ps.Content, item)
 		}
 		add(k, "patches", ps)
@@ -228,27 +285,54 @@ func Render(w *wire.Wire, o Options) (*Result, error) {
 	return res, nil
 }
 
+// patchItem targets a patch by its own kind and name, so it matches whatever
+// namespace the component's manifests give the object.
+func patchItem(body string) (*yaml.Node, error) {
+	var head struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal([]byte(body), &head); err != nil {
+		return nil, fmt.Errorf("a patch: %w", err)
+	}
+	item := mapping()
+	if head.Kind != "" && head.Metadata.Name != "" {
+		t := mapping()
+		add(t, "kind", str(head.Kind))
+		add(t, "name", str(head.Metadata.Name))
+		add(item, "target", t)
+	}
+	add(item, "patch", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: body, Style: yaml.LiteralStyle})
+	return item, nil
+}
+
 // images maps each image the modules that are on run to the release's pin.
 func images(w *wire.Wire) *yaml.Node {
 	out := seq()
 	seen := map[string]bool{}
 	var names []string
 	from := map[string]string{} // image name: a setting's reference
-	for _, name := range w.Services() {
-		s := w.Service(name)
-		img := s.Image
-		if s.ImageFrom != "" {
-			img = name
-			from[name] = w.ImageRef(name)
-		}
-		if img != "" && !seen[img] {
-			seen[img] = true
-			names = append(names, img)
+	// Every service of a module that is on, Compose-only ones too: a component
+	// can run the same image another way (t10-agents as agent-ti's init container).
+	for _, m := range w.P.Modules() {
+		for _, ns := range m.ServiceList() {
+			img := ns.Image
+			if ns.ImageFrom != "" {
+				img = ns.Name
+				v, _ := w.P.Setting(m.ID, ns.ImageFrom)
+				from[ns.Name] = v
+			}
+			if img != "" && !seen[img] {
+				seen[img] = true
+				names = append(names, img)
+			}
 		}
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		ref, ok := w.P.Release.Image(name)
+		ref, ok := w.Image(name)
 		if f, isFrom := from[name]; isFrom {
 			ref, ok = f, f != ""
 		}
