@@ -43,6 +43,18 @@ func (p *Plan) Modules() []*catalog.Module {
 	return out
 }
 
+// ImageUsed says whether a module that is on runs this release image.
+func (p *Plan) ImageUsed(name string) bool {
+	for _, m := range p.Modules() {
+		for _, s := range m.ServiceList() {
+			if s.Image == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *Plan) errorf(format string, a ...any) {
 	p.Errors = append(p.Errors, fmt.Sprintf(format, a...))
 }

@@ -51,6 +51,8 @@ type Options struct {
 	CacheDir    string
 	ReleasesURL string
 	Client      *http.Client // for fetches; tests give a TLS test server's
+	// Release replaces the config's release, and drops its release_digest: upgrade's preview.
+	Release string
 }
 
 // Load reads the config and checks it into a plan.
@@ -58,6 +60,9 @@ func Load(o Options) (*plan.Plan, error) {
 	c, err := config.Load(o.Config)
 	if err != nil {
 		return nil, err
+	}
+	if o.Release != "" {
+		c.Release, c.ReleaseDigest = o.Release, ""
 	}
 	return Check(c, o)
 }

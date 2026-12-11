@@ -5,6 +5,7 @@
 //	t10-deploy render  [-f t10.yaml] [--out DIR]     check, then write the deployment
 //	t10-deploy up      [-f t10.yaml]                 render, then start it
 //	t10-deploy doctor  [-f t10.yaml]                 check this machine and the config; changes nothing
+//	t10-deploy upgrade [-f t10.yaml] [--to RELEASE] [--apply]
 //	t10-deploy init    [--profile P] [--target T] [--also a,b] [--yes]
 //	t10-deploy down    [-f t10.yaml] [-v]            stop it; -v also deletes its data
 //	t10-deploy status  [-f t10.yaml]                 what is running
@@ -28,6 +29,7 @@ const usage = `t10-deploy: a t10 deployment from one config file.
   plan     check the config and show what would run and why; starts nothing
   render   check, then write the deployment under .t10/ (or --out)
   up       render, then start it with docker compose or kubectl
+  upgrade  show what moving to another release changes; --apply does it
   init     write a commented t10.yaml for a profile
   doctor   check the machine and the config before up
   down     stop the deployment; -v also deletes its data
@@ -90,6 +92,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return app.ModulesDoc(stdout)
 		}
 		return app.Modules(stdout, dirs)
+	case "upgrade":
+		return upgradeCmd(rest, stdout, stderr)
 	case "init":
 		return initCmd(rest, os.Stdin, stdout, stderr)
 	case "down", "status", "logs":
@@ -197,4 +201,19 @@ func initCmd(args []string, in io.Reader, stdout, stderr io.Writer) error {
 		o.Also = strings.Split(also, ",")
 	}
 	return app.Init(o)
+}
+
+// upgradeCmd previews, and with --apply makes, a move to another release.
+func upgradeCmd(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	u := app.UpgradeOptions{}
+	fs.StringVar(&u.Config, "f", "t10.yaml", "the config")
+	fs.StringVar(&u.To, "to", "", "the release to move to (default: the newest this tool knows)")
+	fs.BoolVar(&u.Apply, "apply", false, "change the config and start it")
+	fs.StringVar(&u.State, "state", "", "where production secrets live")
+	if err := fs.Parse(args); err != nil {
+		return app.ExitError(2)
+	}
+	return app.Upgrade(stdout, stderr, u)
 }
