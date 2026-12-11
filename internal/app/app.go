@@ -127,7 +127,34 @@ func finish(c *config.Config, o Options, cat *catalog.Catalog) (*plan.Plan, erro
 	if err != nil {
 		return nil, err
 	}
-	return plan.Make(c, cat, rel), nil
+	fromBundle := false
+	if c.Target == "kubernetes" && c.Expose.Components == "" && rel.Manifests != nil {
+		dir, err := o.cache().Bundle(rel.Manifests.URL, rel.Manifests.SHA256)
+		if err != nil {
+			return nil, fmt.Errorf("release %s: manifests bundle: %w", rel.Name, err)
+		}
+		c.Expose.Components, fromBundle = dir, true
+	}
+	p := plan.Make(c, cat, rel)
+	if fromBundle {
+		missingFromBundle(p)
+	}
+	return p, nil
+}
+
+// missingFromBundle names each module that is on whose manifests the bundle
+// doesn't hold, such as a private add-on's: those need expose.kubernetes.components.
+func missingFromBundle(p *plan.Plan) {
+	c := p.Config
+	for _, m := range p.Modules() {
+		paths := append(append([]string{}, m.Kubernetes.Resources...), m.Kubernetes.Components...)
+		for _, path := range paths {
+			if _, err := os.Stat(filepath.Join(c.Expose.Components, path)); err != nil {
+				p.AddError("modules.%s: its manifests (%s) aren't in release %s's manifests bundle: set expose.kubernetes.components to a folder that has them", m.ID, path, p.Release.Name)
+				break
+			}
+		}
+	}
 }
 
 // Modules lists the catalog.

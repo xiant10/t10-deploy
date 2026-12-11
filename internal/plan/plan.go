@@ -55,6 +55,9 @@ func (p *Plan) ImageUsed(name string) bool {
 	return false
 }
 
+// AddError records an error found after the plan was made.
+func (p *Plan) AddError(format string, a ...any) { p.errorf(format, a...) }
+
 func (p *Plan) errorf(format string, a ...any) {
 	p.Errors = append(p.Errors, fmt.Sprintf(format, a...))
 }
@@ -369,8 +372,8 @@ func (p *Plan) checkTarget() {
 		p.errorf("expose: production needs public addresses: give expose.domain, or expose.public for each published service")
 	}
 	if c.Target == "kubernetes" {
-		if c.Expose.Components == "" {
-			p.errorf("expose.kubernetes.components: required on kubernetes: the folder holding the component repos' checkouts")
+		if c.Expose.Components == "" && p.Release.Manifests == nil {
+			p.errorf("expose.kubernetes.components: required on kubernetes: the folder holding the component repos' checkouts, or a release that names a manifests bundle (%s names none)", p.Release.Name)
 		}
 		if c.Mode == "production" && c.Infra.Postgres.Internal {
 			p.warnf("infra.postgres: internal runs one Postgres pod on a volume, which isn't production-grade; give an existing Secret instead")

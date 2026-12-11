@@ -16,10 +16,20 @@ import (
 	"t10-deploy/internal/fetch"
 )
 
+// Manifests names a manifests bundle by address and sha256.
+type Manifests struct {
+	URL    string `yaml:"url"`
+	SHA256 string `yaml:"sha256"`
+}
+
 // Release is one pin set.
 type Release struct {
 	Name   string            `yaml:"release"`
 	Images map[string]string `yaml:"images"`
+	// Manifests, when set, is a tar.gz of the public components' deploy/k8s/
+	// folders at the pinned commits (the folder layout a checkout has), so a
+	// cluster renders with no clones.
+	Manifests *Manifests `yaml:"manifests"`
 	// Source says where the file came from: embedded, cache or fetched. Digest is its sha256.
 	Source string `yaml:"-"`
 	Digest string `yaml:"-"`
@@ -49,6 +59,9 @@ func Parse(data []byte, name string) (*Release, error) {
 	}
 	if r.Name != name {
 		return nil, fmt.Errorf("release %s: the file says release %q", name, r.Name)
+	}
+	if m := r.Manifests; m != nil && (!strings.HasPrefix(m.URL, "https://") || len(m.SHA256) != 64) {
+		return &r, fmt.Errorf("release %s: manifests needs an https url and a sha256", name)
 	}
 	return &r, r.Check()
 }
