@@ -1,0 +1,4 @@
+target: compose
+release: LATEST
+modules:
+  voice: {nonsense: 1}

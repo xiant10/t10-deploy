@@ -1,0 +1,19 @@
+name: everything
+target: compose
+mode: local
+release: LATEST
+infra: {postgres: internal, livekit: internal, secrets: generated}
+expose:
+  compose: {bind: 127.0.0.1, port_offset: 20000}
+images: {postgres: "postgres:17-alpine"}
+local_builds: false
+modules:
+  gateway: on
+  control: on
+  ti: on
+  knowledge: {vectors: off}
+  memory: on
+  automations: on
+  voice: {stt: openai, tts: openai}
+  console: on
+  tools: off

@@ -24,6 +24,7 @@ import (
 	"t10-deploy/internal/kube"
 	"t10-deploy/internal/plan"
 	"t10-deploy/internal/release"
+	"t10-deploy/internal/schema"
 	"t10-deploy/internal/secrets"
 	"t10-deploy/internal/wire"
 )
@@ -448,4 +449,31 @@ func (o Options) releasesURL() string {
 		return u
 	}
 	return release.DefaultURL
+}
+
+// Schema prints the JSON Schema of t10.yaml ("config", the default) or of a module file ("module").
+func Schema(w io.Writer, args []string) error {
+	which := "config"
+	if len(args) > 0 {
+		which = args[0]
+	}
+	var v map[string]any
+	switch which {
+	case "config":
+		cat, err := catalog.Load(t10deploy.Modules())
+		if err != nil {
+			return err
+		}
+		v = schema.Config(cat)
+	case "module":
+		v = schema.Module()
+	default:
+		return fmt.Errorf("schema: want config or module, not %q", which)
+	}
+	b, err := schema.JSON(v)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
 }

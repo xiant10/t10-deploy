@@ -1,0 +1,64 @@
+{
+  "$id": "https://github.com/xiant10/t10-deploy/schema/module.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "accounts": {
+      "type": "array"
+    },
+    "acknowledge": {
+      "type": "object"
+    },
+    "compose": {
+      "type": "object"
+    },
+    "databases": {
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kubernetes": {
+      "type": "object"
+    },
+    "links": {
+      "type": "array"
+    },
+    "notes": {
+      "type": "array"
+    },
+    "order": {
+      "type": "integer"
+    },
+    "profiles": {
+      "type": "array"
+    },
+    "provides": {
+      "type": "object"
+    },
+    "requires": {
+      "type": "array"
+    },
+    "secrets": {
+      "type": "object"
+    },
+    "services": {
+      "type": "object"
+    },
+    "settings": {
+      "type": "object"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "title"
+  ],
+  "title": "A t10 module file",
+  "type": "object"
+}

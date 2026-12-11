@@ -100,6 +100,21 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Path, e.Msg)
 }
 
+// The keys each part of the file allows, and the values of its enums: the
+// parser's own tables, which the published JSON Schema is made from.
+var (
+	InfraKeys      = []string{"postgres", "livekit", "secrets"}
+	InfraSecrets   = []string{"generated", "existing"}
+	EndpointKeys   = []string{"url", "secret"}
+	ExposeKeys     = []string{"compose", "kubernetes", "domain", "public"}
+	ExposeCompose  = []string{"bind", "port_offset"}
+	ExposeKubeKeys = []string{"domain", "tls", "components", "ingress"}
+	ExposeKubeMode = []string{"loadbalancer"}
+	ExposeTLS      = []string{"edge", "ingress"}
+	ModuleURLKeys  = []string{"url", "sha256"}
+	TopKeys        = topKeys
+)
+
 var topKeys = []string{"name", "target", "mode", "release", "release_digest", "namespace", "infra", "expose", "images", "local_builds", "modules", "module_paths"}
 
 // Load reads a config and the .env beside it. The process environment wins over .env.
@@ -198,13 +213,13 @@ func Parse(data []byte, path string, env map[string]string) (*Config, error) {
 }
 
 func (c *Config) parseInfra(n *yaml.Node) error {
-	if err := checkKeys(n, "infra", []string{"postgres", "livekit", "secrets"}); err != nil {
+	if err := checkKeys(n, "infra", InfraKeys); err != nil {
 		return err
 	}
 	for i := 0; i < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		if k.Value == "secrets" {
-			val, err := enum(v, "infra.secrets", []string{"generated", "existing"})
+			val, err := enum(v, "infra.secrets", InfraSecrets)
 			if err != nil {
 				return err
 			}
@@ -231,7 +246,7 @@ func endpoint(n *yaml.Node, path string) (Endpoint, error) {
 		}
 		return Endpoint{}, &Error{path, n.Line, fmt.Sprintf("%q: want internal, {url: ...} or {secret: ...}", n.Value)}
 	}
-	if err := checkKeys(n, path, []string{"url", "secret"}); err != nil {
+	if err := checkKeys(n, path, EndpointKeys); err != nil {
 		return Endpoint{}, err
 	}
 	var e Endpoint
@@ -248,7 +263,7 @@ func endpoint(n *yaml.Node, path string) (Endpoint, error) {
 }
 
 func (c *Config) parseExpose(n *yaml.Node) error {
-	if err := checkKeys(n, "expose", []string{"compose", "kubernetes", "domain", "public"}); err != nil {
+	if err := checkKeys(n, "expose", ExposeKeys); err != nil {
 		return err
 	}
 	explicitLB := false
@@ -266,7 +281,7 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 				return &Error{"expose.public", v.Line, "want a map of service to URL"}
 			}
 		case "compose":
-			if err := checkKeys(v, "expose.compose", []string{"bind", "port_offset"}); err != nil {
+			if err := checkKeys(v, "expose.compose", ExposeCompose); err != nil {
 				return err
 			}
 			if err := v.Decode(&struct {
@@ -277,7 +292,7 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 			}
 		case "kubernetes":
 			if v.Kind == yaml.ScalarNode {
-				m, err := enum(v, "expose.kubernetes", []string{"loadbalancer"})
+				m, err := enum(v, "expose.kubernetes", ExposeKubeMode)
 				if err != nil {
 					return err
 				}
@@ -285,7 +300,7 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 				explicitLB = true
 				continue
 			}
-			if err := checkKeys(v, "expose.kubernetes", []string{"domain", "tls", "components", "ingress"}); err != nil {
+			if err := checkKeys(v, "expose.kubernetes", ExposeKubeKeys); err != nil {
 				return err
 			}
 			var tls string
@@ -299,7 +314,7 @@ func (c *Config) parseExpose(n *yaml.Node) error {
 				return &Error{"expose.kubernetes", v.Line, err.Error()}
 			}
 			if tls != "" {
-				if tls != "edge" && tls != "ingress" {
+				if tls != ExposeTLS[0] && tls != ExposeTLS[1] {
 					return &Error{"expose.kubernetes.tls", v.Line, "edge or ingress"}
 				}
 				c.Expose.TLS = tls
@@ -641,7 +656,7 @@ func (c *Config) parseModulePaths(n *yaml.Node) error {
 			}
 			c.ModulePaths = append(c.ModulePaths, filepath.Clean(p))
 		case yaml.MappingNode:
-			if err := checkKeys(e, at, []string{"url", "sha256"}); err != nil {
+			if err := checkKeys(e, at, ModuleURLKeys); err != nil {
 				return err
 			}
 			var m struct{ URL, SHA256 string }

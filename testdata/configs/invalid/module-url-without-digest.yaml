@@ -1,0 +1,4 @@
+target: compose
+release: LATEST
+module_paths:
+  - {url: "https://example.com/x.yaml"}

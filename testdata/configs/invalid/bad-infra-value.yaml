@@ -1,0 +1,3 @@
+target: compose
+release: LATEST
+infra: {secrets: sometimes}

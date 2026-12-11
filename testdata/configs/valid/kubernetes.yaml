@@ -1,0 +1,9 @@
+name: cluster
+target: kubernetes
+release: LATEST
+namespace: t10
+infra: {secrets: existing}
+expose:
+  kubernetes: {domain: example.com, tls: ingress, ingress: true, components: ../../..}
+modules:
+  gateway: on

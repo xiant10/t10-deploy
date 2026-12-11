@@ -20,7 +20,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the archives
-        run: scripts/build-release.sh "${GITHUB_REF_NAME}" dist
+        run: |
+          scripts/build-release.sh "${GITHUB_REF_NAME}" dist
+          cp schema/*.json dist/
       - name: Check install.sh against them
         run: sh scripts/test-install.sh
       - name: Publish

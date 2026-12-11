@@ -29,6 +29,7 @@ const usage = `t10-deploy: a t10 deployment from one config file.
   plan     check the config and show what would run and why; starts nothing
   render   check, then write the deployment under .t10/ (or --out)
   up       render, then start it with docker compose or kubectl
+  schema   print the JSON Schema of t10.yaml (config) or a module file (module)
   upgrade  show what moving to another release changes; --apply does it
   init     write a commented t10.yaml for a profile
   doctor   check the machine and the config before up
@@ -92,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return app.ModulesDoc(stdout)
 		}
 		return app.Modules(stdout, dirs)
+	case "schema":
+		return app.Schema(stdout, rest)
 	case "upgrade":
 		return upgradeCmd(rest, stdout, stderr)
 	case "init":
