@@ -4,6 +4,9 @@
 //	t10-deploy plan    [-f t10.yaml]                 check, and show what would run and why
 //	t10-deploy render  [-f t10.yaml] [--out DIR]     check, then write the deployment
 //	t10-deploy up      [-f t10.yaml]                 render, then start it
+//	t10-deploy down    [-f t10.yaml] [-v]            stop it; -v also deletes its data
+//	t10-deploy status  [-f t10.yaml]                 what is running
+//	t10-deploy logs    [-f t10.yaml] [--follow] [service]
 //	t10-deploy modules                               list the catalog
 package main
 
@@ -22,6 +25,9 @@ const usage = `t10-deploy: a t10 deployment from one config file.
   plan     check the config and show what would run and why; starts nothing
   render   check, then write the deployment under .t10/ (or --out)
   up       render, then start it with docker compose or kubectl
+  down     stop the deployment; -v also deletes its data
+  status   show what is running
+  logs     show a service's logs (all of them on Compose with no name)
   modules  list the module catalog
   version  print this build's version
 
@@ -79,6 +85,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return app.ModulesDoc(stdout)
 		}
 		return app.Modules(stdout, dirs)
+	case "down", "status", "logs":
+		return lifecycle(cmd, rest, stdout, stderr)
 	case "plan", "render", "up":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
@@ -122,5 +130,42 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	default:
 		return app.Up(stdout, stderr, o)
+	}
+}
+
+// lifecycle runs down, status and logs. The config comes from -f; for logs the
+// one positional argument is the service.
+func lifecycle(cmd string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	l := app.Lifecycle{Stdout: stdout, Stderr: stderr}
+	fs.StringVar(&l.Config, "f", "t10.yaml", "the config")
+	fs.StringVar(&l.Out, "out", "", "where render wrote")
+	fs.StringVar(&l.File, "file", "", "the Compose file's name")
+	fs.BoolVar(&l.Volumes, "v", false, "down: also delete the data")
+	fs.BoolVar(&l.Follow, "follow", false, "logs: keep following")
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return app.ExitError(2)
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	if cmd == "logs" && len(positional) == 1 {
+		l.Service = positional[0]
+	} else if len(positional) > 0 {
+		return fmt.Errorf("%s takes no arguments besides flags (the config is -f)", cmd)
+	}
+	switch cmd {
+	case "down":
+		return l.Down()
+	case "status":
+		return l.Status()
+	default:
+		return l.Logs()
 	}
 }

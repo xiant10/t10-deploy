@@ -1,0 +1,29 @@
+name: release
+
+# A v*.*.* tag publishes the binaries for every platform, their checksums and
+# install.sh as a GitHub release. The image comes from docker.yml on the same
+# tag. A data release (v2026.12.11, see docs/releases.md) has a four-digit first
+# part; a tool tag has one digit (v0.1.0), and only it matches.
+on:
+  push:
+    tags: ["v[0-9].[0-9]*.[0-9]*"]
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the archives
+        run: scripts/build-release.sh "${GITHUB_REF_NAME}" dist
+      - name: Check install.sh against them
+        run: sh scripts/test-install.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "${GITHUB_REF_NAME}" --generate-notes

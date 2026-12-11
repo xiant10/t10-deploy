@@ -244,18 +244,9 @@ func RenderPlan(w io.Writer, p *plan.Plan, o Options) (*Rendered, error) {
 		return nil, ExitError(1)
 	}
 	c := p.Config
-	out := o.Out
-	if out == "" {
-		out = filepath.Join(c.Dir, ".t10")
-		if c.Target == "kubernetes" {
-			out = filepath.Join(out, "k8s")
-		}
-	} else if !filepath.IsAbs(out) {
-		abs, err := filepath.Abs(out)
-		if err != nil {
-			return nil, err
-		}
-		out = abs
+	out, err := outDir(c, o)
+	if err != nil {
+		return nil, err
 	}
 	store := secrets.Local()
 	state := o.State
@@ -389,4 +380,20 @@ func SortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// outDir is where render writes: --out, or .t10 beside the config (.t10/k8s on a cluster).
+func outDir(c *config.Config, o Options) (string, error) {
+	out := o.Out
+	if out == "" {
+		out = filepath.Join(c.Dir, ".t10")
+		if c.Target == "kubernetes" {
+			out = filepath.Join(out, "k8s")
+		}
+		return out, nil
+	}
+	if !filepath.IsAbs(out) {
+		return filepath.Abs(out)
+	}
+	return out, nil
 }
