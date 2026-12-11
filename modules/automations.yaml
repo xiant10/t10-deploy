@@ -1,0 +1,66 @@
+# t10-automations: work that runs on a schedule or an event, and what wakes
+# agent teammates.
+id: automations
+title: Automations
+summary: Scheduled and event-driven agent runs, and the firings that wake agent teammates.
+order: 70
+
+databases: [automations]
+
+secrets:
+  t10_automations: {shape: hex, dev: dev-only-t10-automations-service-secret-change-me}
+
+accounts:
+  - {seed_env: T10_AUTOMATIONS_SECRET, secret: t10_automations}
+
+provides:
+  workbench: {id: automations, service: t10-automations}
+  runtimes:
+    - name: t10-automations
+      of: harnesses
+      router: true
+      extra: {optional: true}
+
+links:
+  - env:
+      # Collab tells automations about its events, and hears how each firing ended.
+      t10-collab:
+        AUTOMATIONS_URL: "{url:t10-automations}"
+  - with: [control]
+    env:
+      t10-automations:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+    note: Automations can't read teammates or decided approvals without control.
+
+services:
+  t10-automations:
+    image: t10-automations
+    port: 18030
+    host_port: 8030
+    required_env: [AGENT_URL, AUTH_CLIENT_SECRET, AUTH_ISSUER, DATABASE_URL]
+    env:
+      DATABASE_URL: "{db:automations}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:t10_automations}"
+      # The router when the gateway is on, the default harness without it.
+      AGENT_URL: "{router}/agent"
+      # How each firing about a collab item ended goes back to collab.
+      RUN_RESULTS: "collab={url:t10-collab}"
+    compose:
+      restart: unless-stopped
+      environment:
+        AUTOMATIONS_LISTEN_ADDR: ":18030"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:18030/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+        t10-agent-control:
+          condition: service_healthy
+
+kubernetes:
+  resources: [t10-automations/deploy/k8s]

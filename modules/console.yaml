@@ -1,0 +1,71 @@
+# t10-console: the platform administrators' pages - tenants, users, agent
+# pools, model calls.
+id: console
+title: Platform console
+summary: Tenants, users, agent pools and every model call, for platform administrators.
+order: 100
+requires: [control]
+
+databases: [console]
+
+secrets:
+  console_client: {shape: hex, dev: dev-only-t10-console-client-secret-change-me}
+  console_session: {shape: base64, dev: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+
+provides:
+  clients:
+    - id: t10-console
+      name: Platform console
+      type: confidential
+      # Its routes check the platform role, and no tenant's policy should stop it.
+      tenant: none
+      redirect_uris: ["{public:t10-console}/auth/callback"]
+      secret_sha256: "{sha256:console_client}"
+      # Shorter than the workbench's, because this is an operator tool.
+      idle_ttl: 1h
+      absolute_ttl: 12h
+
+links:
+  - env:
+      auth-server:
+        AUTH_CONSOLE_URL: "{public:t10-console}"
+
+services:
+  t10-console:
+    image: t10-console
+    port: 8086
+    kube_port: 18020
+    host_port: 8020
+    public_host: t10-console
+    required_env: [AGENT_CONTROL_URL, AUTH_CLIENT_SECRET, AUTH_ISSUER, CONSOLE_PUBLIC_URL, DATABASE_URL, GATEWAY_AUDIT_URL]
+    env:
+      DATABASE_URL: "{db:console}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      CONSOLE_PUBLIC_URL: "{public:t10-console}"
+      AUTH_CLIENT_SECRET: "{secret:console_client}"
+      CONSOLE_SESSION_KEY: "{secret:console_session}"
+      AGENT_CONTROL_URL: "{url:t10-agent-control}"
+      GATEWAY_AUDIT_URL: "{url:ai-gateway-llm}"
+      GATEWAY_AUDIT_KEY: "{secret:audit}"
+    compose:
+      restart: unless-stopped
+      environment:
+        CONSOLE_LISTEN_ADDR: ":8086"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8086/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+        t10-agent-control:
+          condition: service_healthy
+        # Its Fleet page needs the first routes; waiting on the one-shot also lets
+        # up --wait treat its exit as done.
+        agent-routes:
+          condition: service_completed_successfully
+
+kubernetes:
+  resources: [t10-console/deploy/k8s]

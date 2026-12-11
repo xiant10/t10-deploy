@@ -1,0 +1,91 @@
+---
+title: t10.yaml
+audience: consumer
+kind: reference
+status: current
+summary: The config file that says what a t10 deployment runs - target, mode, release, infra, exposure, modules and their settings - and what plan, render and up do with it.
+---
+
+# t10.yaml
+
+One file says what a deployment runs. [modules.md](modules.md) lists every module and its settings.
+
+```yaml
+name: acme                 # the Compose project and the state directory; default: the file's name
+target: compose            # compose or kubernetes
+mode: local                # local (default) or production
+release: v2026.12.10.3     # a pin set in releases/
+namespace: t10             # kubernetes only
+
+infra:
+  postgres: internal       # or {url: "${PG}/{db}?sslmode=require"}, or {secret: t10-postgres} on kubernetes
+  livekit: internal        # or {url: wss://livekit.example.com}
+
+expose:
+  compose: {bind: 127.0.0.1, port_offset: 20000}
+  domain: example.com      # production: each web service at https://<host>.example.com
+  public: {workbench: https://work.example.com}   # or name an address per service
+  kubernetes: {components: ../..}                 # kubernetes: the folder holding the component repos
+
+modules:
+  ti: on
+  knowledge: {vectors: off}
+  sandbox: {acknowledge: docker-socket}
+  memory: off
+
+module_paths: [../t10-ops/deploy]   # module files from other repos
+```
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | the file's name, dots as dashes | Lower case letters, digits and dashes |
+| `target` | required | `compose` or `kubernetes` |
+| `mode` | `local` | `local`: fixed development secrets, ports on loopback, auth-server in dev mode. `production`: secrets generated once, public addresses, dev mode off |
+| `release` | required | A file in `releases/`, which pins every image |
+| `namespace` | `t10` | The Kubernetes namespace; in-cluster addresses use it |
+| `infra.postgres` | `internal` | `internal` runs Postgres; `url` names one, with `{db}` where each service's database goes; `secret` names an existing Kubernetes Secret with one key per database |
+| `infra.livekit` | `internal` | `internal` runs LiveKit with the `voice` module; `url` names one |
+| `expose.compose.bind` | `127.0.0.1` | The address published ports bind to |
+| `expose.compose.port_offset` | `20000` | Added to each service's base port: workbench's 8083 becomes 28083 |
+| `expose.domain` | none | Each web service's host is `<host>.<domain>`: `t10-auth`, `t10-workbench`, `t10-console`, `t10-livekit`. On kubernetes it also means an Ingress for each |
+| `expose.public` | none | A public address per service, instead of the domain |
+| `expose.kubernetes` | `loadbalancer` | `loadbalancer` publishes web services as LoadBalancer Services; `{domain, tls, components}` gives Ingress hosts. `tls: ingress` adds a TLS block; `edge` (default) leaves TLS to whatever is in front |
+| `modules` | core only | `on`, `off` or a map of the module's settings, which turns it on |
+| `module_paths` | none | Directories of module files, relative to this file |
+
+## Modules and their needs
+
+`core` always runs; `core: off` is an error. A module turns on every module it needs, and `plan` says which one asked. Writing `off` for a module something that is on needs is an error, not fixed silently.
+
+A soft link wires two modules only when both are on: with `ti` and `knowledge` on, Ti gets knowledge's tools; with `knowledge` off, `plan` notes that Ti has none.
+
+## Settings and secrets
+
+A module's settings are checked only when it is on: types, allowed values, and settings required by another setting's value (knowledge's `qdrant_url` when `vectors` is `qdrant`).
+
+A secret is never written in the file. Write `${NAME}` and set `NAME` in `.env` beside the file or in the environment:
+
+| Form | Meaning |
+| --- | --- |
+| `${NAME}` | Required: `plan` fails when it's unset |
+| `${NAME:-default}` | Optional, with a default; the default may hold another reference |
+| `${NAME:?message}` | On compose, checked when Compose starts: `plan` warns. On kubernetes, required, since nothing fills it in later |
+
+On compose, `${...}` stays in the output and Compose fills it in from `.env`; the renderer links `.env` into `.t10/` so `docker compose -f .t10/compose.yml` finds it. On kubernetes the renderer fills it in, and secret settings go into a Secret.
+
+The secrets t10 makes for itself (service accounts, session keys, signing and TOTP keys, LiveKit's key) are fixed development values in `local` mode. In `production` they're generated on the first render into `<state>/secrets.json` (`~/.t10/<name>/` unless `--state` says otherwise; the directory `0700`, files `0600`) and kept on every later render. `--rotate` makes new ones, which makes existing data unreadable: use it only on a new deployment.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `plan` | Checks, prints each module that is on with its reason and services, notes, warnings and errors. Writes and starts nothing. Exits 1 on an error, 0 with only warnings |
+| `render` | Every check `plan` runs; with none failing, writes the output under `.t10/` beside the file (compose) or `.t10/k8s/` (kubernetes), or `--out DIR`. `--file NAME` names the Compose file |
+| `up` | `render`, then `docker compose -f <file> up -d --wait`, or `kubectl kustomize --load-restrictor LoadRestrictionsNone <dir> \| kubectl apply -f -` |
+| `modules` | Lists the catalog |
+
+With the `./t10` wrapper, the renderer runs from its image; `./t10 up` renders in the container and starts the output on the host.
+
+## Host access
+
+On compose, the `sandbox` module mounts the Docker socket, which is root on the host: it needs `acknowledge: docker-socket`, and in production also `allow_in_production: true`. On kubernetes it runs each workspace as a Pod and needs neither.

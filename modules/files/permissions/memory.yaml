@@ -1,0 +1,28 @@
+{
+  "module": "memory",
+  "prefix": "memory",
+  "service": "t10-memory",
+  "version": 1,
+  "permissions": [
+    {
+      "key": "memory:curate",
+      "description": "Curate the company's memory: add, edit, retire and restore it, and accept or reject what others suggest",
+      "lifecycle": "active"
+    }
+  ],
+  "templates": [
+    {
+      "id": "curator",
+      "name": "Memory curator",
+      "description": "Looks after what everyone's assistants know about the company, without tenant administration",
+      "permissions": [
+        "memory:curate"
+      ]
+    }
+  ],
+  "agent": {
+    "server": "memory",
+    "audience": "t10-memory",
+    "actions": ["memory:read", "memory:propose", "memory:act", "memory:apply"]
+  }
+}

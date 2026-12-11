@@ -1,0 +1,44 @@
+# External agent teammates: coding agents (Claude Code, Codex or any other) that
+# run outside t10 under t10-runner, take work as tasks and use t10's tools
+# through the tool gateway. t10-agent-control's docs/external-teammates.md.
+id: external-agents
+title: External agent teammates
+summary: Coding agents outside t10, under t10-runner, as teammates that take tasks.
+order: 110
+requires: [tools, automations, control]
+
+secrets:
+  t10_runner: {shape: hex, dev: dev-only-t10-runner-service-secret-change-me}
+
+accounts:
+  - {seed_env: T10_RUNNER_SECRET, secret: t10_runner}
+
+provides:
+  # t10-automations holds the runner runtime and mints each firing's 5-minute
+  # tokens as it, so a runner holds only its runner key, never this secret.
+  runtimes:
+    - name: t10-runner
+      of: static
+      actions: [work:read, work:write, work:send, memory:read, memory:act]
+      audiences: [t10-runner, t10-collab, ai-gateway-tools, t10-memory]
+      extra: {optional: true, tool_audience: ai-gateway-tools}
+  runtime_audiences:
+    t10-automations: [t10-runner]
+  # One generic external agent: a teammate built on it runs on any coding agent
+  # its runner starts. Each teammate still takes work only from those its admin allows.
+  agents:
+    - external:
+        title: External agent
+        open: true
+        routes: []
+        tenant_agents: {customize: true, teammates: true}
+        external: {audience: t10-runner}
+
+links:
+  - env:
+      t10-automations:
+        RUNNER_CLIENT_SECRET: "{secret:t10_runner}"
+        AUTOMATION_AUDIENCES: ai-gateway,agent-pi,t10-collab,t10-memory,ai-gateway-tools,ai-gateway-llm,t10-runner
+      # Runners call in at /runner/v1 and /runner/mcp, through the public workbench host.
+      workbench:
+        TOOLS_URL: "{tools}"

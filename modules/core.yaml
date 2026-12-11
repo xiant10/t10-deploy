@@ -1,0 +1,322 @@
+# The smallest t10 that works as an agent: Postgres, identity, tasks (an MCP
+# server), a harness and the web client. Every other module needs it.
+id: core
+title: Core
+summary: Workbench, sign-in, tasks and the Pi Assistant, calling your model provider directly.
+
+settings:
+  model_base_url:
+    default: "${LLM_BASE_URL:?copy .env.example to .env and set it}"
+    doc: Any OpenAI-compatible endpoint with streaming and tool calls.
+  model_api_key:
+    type: secret
+    default: "${LLM_API_KEY:?copy .env.example to .env and set it}"
+    doc: Your provider's key.
+  model_api:
+    default: "${LLM_API:-chat-completions}"
+    doc: chat-completions, or anthropic-messages for a Messages API endpoint.
+  fast_model:
+    default: "${FAST_MODEL_ID:-gpt-4o-mini}"
+    doc: The provider's name for the fast model. With the gateway on, the gateway's settings name it instead.
+  smart_model:
+    default: "${SMART_MODEL_ID:-gpt-4o}"
+    doc: The provider's name for the smart model, which serves chat.
+  admin:
+    default: felix@acme.example
+    doc: The first platform and tenant administrator's sign-in name.
+  tenant_id:
+    default: ten_acme
+  tenant_name:
+    default: Acme
+  languages:
+    default: "${T10_LANGUAGES:-}"
+    doc: The languages people may choose, the default first, such as zh-Hans. Empty offers all.
+  partners:
+    default: "${T10_PARTNERS:-}"
+    doc: on lets a tenant admin trust another app that signs people in.
+  fake_oidc:
+    default: "${T10_FAKE_OIDC:-}"
+    doc: on adds a fake OIDC provider to try partner sign-in with. Local only.
+
+databases: [workbench, collab]
+
+secrets:
+  postgres_password: {shape: hex, dev: quickstart-dev-password}
+  admin_password: {shape: password, dev: change-me-enterprise-admin}
+  agent_pi: {shape: hex, dev: dev-only-agent-pi-service-secret-change-me}
+  t10_collab: {shape: hex, dev: dev-only-t10-collab-service-secret-change-me}
+  workbench_client: {shape: hex, dev: dev-only-t10-workbench-client-secret-change-me}
+  workbench_session: {shape: base64, dev: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  totp_key: {shape: totp, dev: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  signing_key: {shape: signing-key}
+
+accounts:
+  - {seed_env: AGENT_PI_SECRET, secret: agent_pi}
+  - {seed_env: T10_COLLAB_SECRET, secret: t10_collab}
+
+provides:
+  workbench: {id: collab, service: t10-collab}
+  mcp:
+    - server: collab
+      service: t10-collab
+      path: /mcp
+      audience: t10-collab
+      actions: [work:read, work:propose, work:act, work:apply]
+      via_tools: path
+  harness:
+    agent: assistant
+    instance: quickstart-0
+    service: agent-pi
+    audience: agent-pi
+    actions: [agent:use, work:read, work:propose, work:act, work:apply]
+    uses: [collab]
+    default: true
+    pool:
+      state: active
+      audience: agent-pi
+      capabilities: [steer, interrupt, voice, retry, background_tasks, durable_runs]
+    entry:
+      title: Pi Assistant
+      open: true
+      routes: [{pool: assistant}]
+  clients:
+    - id: t10-mac-client
+      name: t10 for Mac
+      type: public
+      # Native clients listen on an ephemeral loopback port, so any port matches.
+      # Public, so scripts can sign in with the dev password grant.
+      redirect_uris: [http://127.0.0.1/callback]
+      idle_ttl: 720h
+      absolute_ttl: 2160h
+    - id: t10-mobile
+      name: t10 mobile app
+      type: public
+      # The only client allowed to take a password itself.
+      direct_login: true
+      idle_ttl: 2160h
+    - id: t10-workbench
+      name: Workbench
+      type: confidential
+      tenant: required
+      redirect_uris: ["{public:workbench}/auth/callback"]
+      secret_sha256: "{sha256:workbench_client}"
+      idle_ttl: 12h
+      absolute_ttl: 168h
+
+services:
+  postgres:
+    image: postgres
+    infra: postgres
+    kubernetes: {skip: true}
+    env:
+      POSTGRES_USER: t10
+      POSTGRES_PASSWORD: "{secret:postgres_password}"
+      POSTGRES_DB: auth
+    compose:
+      restart: unless-stopped
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -h localhost -U t10 -d auth"]
+        interval: 2s
+        timeout: 3s
+        retries: 20
+      volumes:
+        - postgres-data:/var/lib/postgresql/data
+
+  # One-shot: creates the databases the modules that are on need, including ones
+  # added since this volume was made.
+  databases:
+    image: postgres
+    infra: postgres
+    one_shot: true
+    kubernetes: {skip: true}
+    env:
+      PGHOST: postgres
+      PGUSER: t10
+      PGPASSWORD: "{secret:postgres_password}"
+      PGDATABASE: auth
+    compose:
+      command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/init-db.sql"]
+      volumes:
+        - "{file:init-db.sql}:/init-db.sql:ro"
+      depends_on:
+        postgres:
+          condition: service_healthy
+
+  # One-shot: creates the first administrator, the tenant and every service
+  # account the modules that are on need, then exits.
+  seed:
+    image: auth-server
+    one_shot: true
+    accounts: true
+    kubernetes: {skip: true}
+    env:
+      DATABASE_URL: "{db:auth}"
+      AUTHCTL_PASSWORD: "{secret:admin_password}"
+      AUTH_SETUP_ADMIN: "{setting:admin}"
+      AUTH_SETUP_TENANT_ID: "{setting:tenant_id}"
+      AUTH_SETUP_TENANT_NAME: "{setting:tenant_name}"
+    compose:
+      entrypoint:
+        - /bin/sh
+        - -c
+        - |
+          for i in $$(seq 1 30); do
+            if auth-setup; then
+              exit 0
+            fi
+            echo "auth-setup waiting for postgres... ($$i/30)"
+            sleep 1
+          done
+          exit 1
+      depends_on:
+        databases:
+          condition: service_completed_successfully
+
+  auth-server:
+    image: auth-server
+    port: 8081
+    kube_port: 18000
+    host_port: 8081
+    public_host: t10-auth
+    required_env: [AUTH_PUBLIC_URL, DATABASE_URL]
+    env:
+      AUTH_DEV_MODE: "{dev}"
+      AUTH_PUBLIC_URL: "{issuer:auth-server}"
+      # Where auth-server's /admin sends a tenant admin.
+      AUTH_WORKBENCH_URL: "{public:workbench}"
+      # One language for everyone, such as zh-Hans; empty offers all.
+      AUTH_LANGUAGES: "{setting:languages}"
+      # Partner sign-in, and a fake OIDC provider to try it with.
+      AUTH_PARTNERS: "{setting:partners}"
+      AUTH_FAKE_OIDC: "{setting:fake_oidc}"
+      AUTH_TOTP_KEY: "{secret:totp_key}"
+      DATABASE_URL: "{db:auth}"
+    env_by_mode:
+      production:
+        AUTH_TRUST_PROXY: "true"
+        AUTH_SIGNING_KEY_CURRENT: "{secret:signing_key}"
+    kubernetes: {kind: Deployment}
+    compose:
+      restart: unless-stopped
+      volumes:
+        - "{file:clients.yaml}:/etc/t10-auth/clients.yaml:ro"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8081/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        seed:
+          condition: service_completed_successfully
+
+  t10-collab:
+    image: t10-collab
+    port: 8082
+    kube_port: 18040
+    host_port: 8082
+    required_env: [DATABASE_URL, AUTH_ISSUER, AUTH_CLIENT_SECRET]
+    env:
+      DATABASE_URL: "{db:collab}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:t10_collab}"
+    compose:
+      restart: unless-stopped
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8082/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+
+  agent-pi:
+    image: agent-pi
+    port: 9800
+    kube_port: 18100
+    host_port: 9800
+    required_env: [JWT_JWKS_URL, JWT_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET, LLM_BASE_URL, LLM_API_KEY]
+    kubernetes: {kind: StatefulSet}
+    env:
+      PORT: "9800"
+      AGENT_CONFIG: /app/apps/assistant/config/agent.json
+      AGENT_INSTANCE_ID: quickstart-0
+      AUTH_KIND: jwt
+      JWT_JWKS_URL: "{url:auth-server}/.well-known/jwks.json"
+      JWT_ISSUER: "{issuer:auth-server}"
+      JWT_AUDIENCE: t10,agent-pi
+      JWT_TENANT_CLAIM: tid
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_ID: agent-pi
+      AUTH_CLIENT_SECRET: "{secret:agent_pi}"
+      # Grants let a run call tools as the person who asked: built from the MCP
+      # servers this harness uses that are on.
+      GRANT_ACTIONS: "{list:grant_actions:agent-pi}"
+      GRANT_AUDIENCES: "{list:grant_audiences:agent-pi}"
+      COLLAB_MCP_URL: "{mcp:collab}"
+      # A provider directly, so no user or tenant ID leaves with a model call.
+      LLM_IDENTITY_HEADERS: none
+      LLM_BASE_URL: "{setting:model_base_url}"
+      LLM_API_KEY: "{setting:model_api_key}"
+      LLM_API: "{setting:model_api}"
+      FAST_MODEL_ID: "{setting:fast_model}"
+      SMART_MODEL_ID: "{setting:smart_model}"
+    compose:
+      restart: unless-stopped
+      volumes:
+        - agent-data:/data
+      extra_hosts:
+        - host.docker.internal:host-gateway
+      healthcheck:
+        test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9800/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        t10-collab:
+          condition: service_healthy
+        ai-gateway-llm:
+          condition: service_healthy
+
+  workbench:
+    image: workbench
+    port: 8083
+    kube_port: 18060
+    host_port: 8083
+    public_host: t10-workbench
+    required_env: [DATABASE_URL, AUTH_PUBLIC_URL, AUTH_CLIENT_SECRET, WORKBENCH_PUBLIC_URL]
+    env:
+      DATABASE_URL: "{db:workbench}"
+      AUTH_PUBLIC_URL: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:workbench_client}"
+      WORKBENCH_PUBLIC_URL: "{public:workbench}"
+      WORKBENCH_SESSION_KEY: "{secret:workbench_session}"
+      # Where the workbench sends each agent's calls, <agent>=url: each harness
+      # here, or ai-gateway-agent when the gateway is on.
+      AGENT_URLS: "{list:agents}"
+      MODULE_URLS: "{list:modules}"
+    compose:
+      restart: unless-stopped
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8083/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        ai-gateway-agent:
+          condition: service_healthy
+        agent-pi:
+          condition: service_healthy
+        t10-collab:
+          condition: service_healthy
+
+compose:
+  volumes:
+    postgres-data: {}
+    agent-data: {}
+
+kubernetes:
+  resources: [workspace/deploy/k8s/core]
+  infra: {postgres: workspace/deploy/k8s/infra/postgres}

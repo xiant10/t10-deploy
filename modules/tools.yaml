@@ -1,0 +1,68 @@
+# ai-gateway's tools role: every harness's tool calls go through one place, for
+# tenant connectors, tool policy, the tool audit and business modules' tools.
+id: tools
+title: Tool gateway
+summary: Harnesses' tool calls through ai-gateway-tools - connectors, policy and the tool audit.
+order: 30
+requires: [gateway]
+
+secrets:
+  ai_gateway_tools: {shape: hex, dev: dev-only-ai-gateway-tools-service-secret-change-me}
+
+accounts:
+  - {seed_env: AI_GATEWAY_TOOLS_SECRET, secret: ai_gateway_tools}
+
+provides:
+  tools: {service: ai-gateway-tools, audience: ai-gateway-tools}
+
+links:
+  - env:
+      # Harness tokens are good only at the tool gateway, which exchanges them per server.
+      auth-server:
+        AUTH_TOOL_GATEWAY: "true"
+  - with: [control]
+    env:
+      ai-gateway-tools:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+    note: The tool gateway has no tenant connectors or tool policy without control.
+
+services:
+  ai-gateway-tools:
+    image: ai-gateway
+    port: 18095
+    required_env: [AUTH_ISSUER, AI_GATEWAY_TOOLS_CLIENT_SECRET, TOOL_SERVERS]
+    kubernetes: {kind: StatefulSet}
+    env:
+      TOOL_SERVERS: "{list:tool_servers}"
+      TOOL_MODULE_SERVERS: "{list:tool_module_servers}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AI_GATEWAY_TOOLS_CLIENT_SECRET: "{secret:ai_gateway_tools}"
+      AUDIT_CONSOLE_KEY: "{secret:audit}"
+    compose:
+      restart: unless-stopped
+      command: ["-config", "/app/config.tools.yaml"]
+      # Its audit, policy copy and evidence outbox sit in /tmp (the image's user
+      # can't write a new volume), so a restart loses the tool audit; the policy
+      # feed refills the rest.
+      environment:
+        TOOL_AUDIT_FILE: /tmp/tool-audit.jsonl
+        TOOL_POLICY_FILE: /tmp/tool-policy.json
+        EVIDENCE_DIR: /tmp/tool-evidence
+        POD_NAME: ai-gateway-tools-0
+      healthcheck:
+        test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:18095/health"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+        t10-agent-control:
+          condition: service_healthy
+        # /mcp/modules is 503 until each module in it has answered.
+        t10-memory:
+          condition: service_healthy
+
+kubernetes:
+  resources: [ai-gateway/deploy/k8s/tools]

@@ -1,0 +1,146 @@
+# ai-gateway's llm and agent roles: model calls through one place that audits
+# them by tenant, model aliases and provider fallback; agent calls routed by
+# session to their replica, and voice messages.
+id: gateway
+title: Model and agent gateway
+summary: Model-call audit, the fast and smart aliases, provider fallback, voice messages and replica routing.
+order: 10
+
+settings:
+  fast_model:
+    default: "${FAST_MODEL_NAME:-gpt-4o-mini}"
+    doc: The provider's model behind the alias fast.
+  smart_model:
+    default: "${SMART_MODEL_NAME:-gpt-4o}"
+    doc: The provider's model behind the alias smart.
+  fast_provider:
+    default: "${FAST_PROVIDER:-}"
+    doc: A provider in the gateway image's config.llm.yaml for fast; empty is the core model endpoint.
+  smart_provider:
+    default: "${SMART_PROVIDER:-}"
+    doc: The same for smart, such as vendor-anthropic.
+  anthropic_base_url:
+    default: "${VENDOR_ANTHROPIC_BASE_URL:-}"
+    doc: The Anthropic-compatible vendor, for vendor-anthropic.
+  anthropic_api_key:
+    type: secret
+    default: "${VENDOR_ANTHROPIC_API_KEY:-}"
+  dashscope_api_key:
+    type: secret
+    default: "${DASHSCOPE_API_KEY:-dev-dummy-dashscope-key}"
+    doc: Voice messages' speech to text goes through the gateway to DashScope, with this key.
+  harness_fast_model:
+    default: "${FAST_MODEL_ID:-fast}"
+    doc: The alias harnesses ask for, fast by default.
+  harness_smart_model:
+    default: "${SMART_MODEL_ID:-smart}"
+
+databases: [ai_gateway]
+
+secrets:
+  gateway_default: {shape: hex, dev: dev-gateway-api-key}
+  ai_gateway: {shape: hex, dev: dev-only-ai-gateway-service-secret-change-me}
+  ai_gateway_llm: {shape: hex, dev: dev-only-ai-gateway-llm-service-secret-change-me}
+  audit: {shape: hex, dev: dev-audit-key}
+
+accounts:
+  - {seed_env: AI_GATEWAY_SECRET, secret: ai_gateway}
+  - {seed_env: AI_GATEWAY_LLM_SECRET, secret: ai_gateway_llm}
+
+provides:
+  model: {service: ai-gateway-llm, path: /v1, audience: ai-gateway-llm}
+  router: {service: ai-gateway-agent, audience: ai-gateway}
+
+links:
+  # Model calls go to ai-gateway-llm, so they carry the tenant, user and run
+  # token: its audit, usage and quota count each tenant.
+  - env:
+      agent-pi:
+        LLM_IDENTITY_HEADERS: gateway
+        LLM_BASE_URL: "{url:ai-gateway-llm}/v1"
+        LLM_API_KEY: "{secret:gateway_default}"
+        FAST_MODEL_ID: "{setting:harness_fast_model}"
+        SMART_MODEL_ID: "{setting:harness_smart_model}"
+      # Every agent goes through ai-gateway-agent: it routes on the session ID and
+      # serves /agent/voice, which the harnesses don't.
+      workbench:
+        AGENT_URLS: "{list:agents_routed}"
+
+services:
+  ai-gateway-llm:
+    image: ai-gateway
+    port: 18080
+    host_port: 7200
+    required_env: [AUTH_ISSUER, GATEWAY_DEFAULT_API_KEY]
+    kubernetes: {kind: StatefulSet}
+    env:
+      OPENAI_BASE_URL: "{setting:core.model_base_url}"
+      OPENAI_API_KEY: "{setting:core.model_api_key}"
+      # What answers smart and fast: a provider in the image's config.llm.yaml,
+      # the core model endpoint when unset, and its model.
+      SMART_PROVIDER: "{setting:smart_provider}"
+      SMART_MODEL_NAME: "{setting:smart_model}"
+      FAST_PROVIDER: "{setting:fast_provider}"
+      FAST_MODEL_NAME: "{setting:fast_model}"
+      VENDOR_ANTHROPIC_BASE_URL: "{setting:anthropic_base_url}"
+      VENDOR_ANTHROPIC_API_KEY: "{setting:anthropic_api_key}"
+      GATEWAY_DEFAULT_API_KEY: "{secret:gateway_default}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AI_GATEWAY_LLM_CLIENT_SECRET: "{secret:ai_gateway_llm}"
+      MODEL_KEYS_CACHE: /app/data/model-keys-feed.json
+      DASHSCOPE_API_KEY: "{setting:dashscope_api_key}"
+      AUDIT_CONSOLE_KEY: "{secret:audit}"
+      # Model-call audit goes to Postgres, where it survives the container.
+      AUDIT_STORE: postgres
+      AUDIT_DATABASE_URL: "{db:ai_gateway}"
+    compose:
+      restart: unless-stopped
+      # The image's own config.llm.yaml. Audit, the debug capture and control's last
+      # feed are relative to the working directory, on the gateway-data volume.
+      working_dir: /app/data
+      command: ["-config", "/app/config.llm.yaml"]
+      volumes:
+        - gateway-data:/app/data
+      healthcheck:
+        test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:18080/health"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+        t10-agent-control:
+          condition: service_healthy
+
+  ai-gateway-agent:
+    image: ai-gateway
+    port: 18090
+    host_port: 7201
+    required_env: [AUTH_ISSUER, AI_GATEWAY_LLM_URL]
+    env:
+      # The replica table: <agent>.<AGENT_INSTANCE_ID>=harness.
+      AGENT_URLS: "{list:replicas}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AI_GATEWAY_CLIENT_SECRET: "{secret:ai_gateway}"
+      AI_GATEWAY_LLM_URL: "{url:ai-gateway-llm}"
+      AI_GATEWAY_LLM_API_KEY: "{secret:gateway_default}"
+    compose:
+      restart: unless-stopped
+      command: ["-config", "/app/config.agent.yaml"]
+      healthcheck:
+        test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:18090/health"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        ai-gateway-llm:
+          condition: service_healthy
+
+compose:
+  volumes:
+    gateway-data: {}
+
+kubernetes:
+  resources: [ai-gateway/deploy/k8s]

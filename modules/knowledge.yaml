@@ -1,0 +1,97 @@
+# t10-knowledge: documents a tenant uploads, searched by word, with optional
+# semantic search.
+id: knowledge
+title: Knowledge
+summary: Document upload and search for people and agents.
+order: 50
+
+settings:
+  vectors:
+    type: enum
+    values: ["off", qdrant]
+    default: "off"
+    doc: Word search needs nothing more. qdrant adds semantic search, with a Qdrant you run and an embedding model.
+  qdrant_url:
+    required_when: {vectors: qdrant}
+    doc: Your Qdrant, such as http://qdrant:6333.
+  qdrant_api_key:
+    type: secret
+    required_when: {vectors: qdrant}
+  embedding_url:
+    required_when: {vectors: qdrant}
+    doc: An OpenAI-compatible /v1 for embeddings, such as the gateway's.
+  embedding_api_key:
+    type: secret
+    required_when: {vectors: qdrant}
+  embedding_model:
+    default: embedding
+  embedding_provider_model:
+    required_when: {vectors: qdrant}
+    doc: The provider's embedding model.
+  embedding_dimensions:
+    type: number
+    required_when: {vectors: qdrant}
+
+databases: [knowledge]
+
+secrets:
+  t10_knowledge: {shape: hex, dev: dev-only-t10-knowledge-service-secret-change-me}
+
+accounts:
+  - {seed_env: T10_KNOWLEDGE_SECRET, secret: t10_knowledge}
+
+provides:
+  workbench: {id: knowledge, service: t10-knowledge}
+  mcp:
+    - server: knowledge
+      service: t10-knowledge
+      path: /mcp
+      audience: t10-knowledge
+      actions: [knowledge:read]
+      via_tools: path
+
+links:
+  - when: {vectors: qdrant}
+    env:
+      t10-knowledge:
+        QDRANT_URL: "{setting:qdrant_url}"
+        QDRANT_API_KEY: "{setting:qdrant_api_key}"
+        EMBEDDING_URL: "{setting:embedding_url}"
+        EMBEDDING_API_KEY: "{setting:embedding_api_key}"
+        EMBEDDING_MODEL: "{setting:embedding_model}"
+        EMBEDDING_PROVIDER_MODEL: "{setting:embedding_provider_model}"
+        EMBEDDING_DIMENSIONS: "{setting:embedding_dimensions}"
+  - with: [control]
+    env:
+      t10-knowledge:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+    note: Knowledge has no per-tenant settings (such as AI search terms) without control.
+
+services:
+  t10-knowledge:
+    image: t10-knowledge
+    port: 18050
+    host_port: 8050
+    required_env: [DATABASE_URL, AUTH_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET]
+    env:
+      DATABASE_URL: "{db:knowledge}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:t10_knowledge}"
+    compose:
+      restart: unless-stopped
+      environment:
+        KNOWLEDGE_LISTEN_ADDR: ":18050"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:18050/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+        t10-agent-control:
+          condition: service_healthy
+
+kubernetes:
+  resources: [t10-knowledge/deploy/k8s]

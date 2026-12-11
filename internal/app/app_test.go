@@ -1,0 +1,802 @@
+package app
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"gopkg.in/yaml.v3"
+
+	t10deploy "t10-deploy"
+	"t10-deploy/internal/catalog"
+	"t10-deploy/internal/compose"
+	"t10-deploy/internal/config"
+	"t10-deploy/internal/plan"
+	"t10-deploy/internal/release"
+	"t10-deploy/internal/secrets"
+	"t10-deploy/internal/wire"
+)
+
+const release0 = "v2026.12.10.3"
+
+// testEnv is what a person's .env would hold for the configs here.
+var testEnv = map[string]string{"LLM_BASE_URL": "https://provider.example/v1", "LLM_API_KEY": "sk-test-key-value"}
+
+func mkPlan(t *testing.T, y string) *plan.Plan {
+	t.Helper()
+	return mkPlanEnv(t, y, testEnv)
+}
+
+func mkPlanEnv(t *testing.T, y string, env map[string]string) *plan.Plan {
+	t.Helper()
+	dir := t.TempDir()
+	if !strings.Contains(y, "release:") {
+		y = "release: " + release0 + "\n" + y
+	}
+	if !strings.Contains(y, "target:") {
+		y = "target: compose\n" + y
+	}
+	c, err := config.Parse([]byte(y), filepath.Join(dir, "t10.yaml"), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Check(c, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func ok(t *testing.T, p *plan.Plan) {
+	t.Helper()
+	if !p.OK() {
+		t.Fatalf("plan errors: %v", p.Errors)
+	}
+}
+
+func hasLine(lines []string, sub string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func wantError(t *testing.T, p *plan.Plan, sub string) {
+	t.Helper()
+	if !hasLine(p.Errors, sub) {
+		t.Fatalf("want an error containing %q, got %v", sub, p.Errors)
+	}
+}
+
+func modules(y string) string { return "modules:\n" + y }
+
+// --- deploy/config ---
+
+func TestCoreCantBeOff(t *testing.T) {
+	wantError(t, mkPlan(t, modules("  core: off\n")), "core always runs")
+}
+
+func TestUnknownModuleSuggests(t *testing.T) {
+	wantError(t, mkPlan(t, modules("  knowlege: on\n")), "did you mean knowledge")
+}
+
+func TestSecretLiteralRefused(t *testing.T) {
+	wantError(t, mkPlan(t, modules("  core: {model_api_key: sk-live-123}\n")), "core.model_api_key is secret")
+}
+
+func TestSecretFromEnvShowsNameNotValue(t *testing.T) {
+	p := mkPlan(t, modules("  core: {model_api_key: \"${LLM_API_KEY}\"}\n"))
+	ok(t, p)
+	var buf bytes.Buffer
+	Print(&buf, p)
+	if strings.Contains(buf.String(), testEnv["LLM_API_KEY"]) {
+		t.Fatal("the plan printed the key's value")
+	}
+}
+
+func TestUnsetKeyNamed(t *testing.T) {
+	p := mkPlanEnv(t, modules("  core: {model_api_key: \"${MY_KEY}\"}\n"), nil)
+	wantError(t, p, "MY_KEY isn't set")
+	wantError(t, p, "core needs it")
+}
+
+func TestComposeRequiredRefWarns(t *testing.T) {
+	p := mkPlanEnv(t, "", nil) // core's defaults use ${LLM_API_KEY:?...}
+	ok(t, p)
+	if !hasLine(p.Warnings, "LLM_API_KEY isn't set here") {
+		t.Fatalf("warnings %v", p.Warnings)
+	}
+	k := mkPlanEnv(t, "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n", nil)
+	wantError(t, k, "LLM_API_KEY isn't set")
+}
+
+func TestProductionNeedsPublicAddresses(t *testing.T) {
+	wantError(t, mkPlan(t, "mode: production\n"), "production needs public addresses")
+	ok(t, mkPlan(t, "mode: production\nexpose:\n  domain: example.com\n"))
+}
+
+func TestPlanReasons(t *testing.T) {
+	p := mkPlan(t, modules("  sandbox: {acknowledge: docker-socket}\n"))
+	ok(t, p)
+	if p.Reasons["ti"] != "needed by sandbox" || p.Reasons["gateway"] != "needed by ti" || p.Reasons["sandbox"] != "asked" {
+		t.Fatalf("reasons %v", p.Reasons)
+	}
+	var buf bytes.Buffer
+	Print(&buf, p)
+	for _, want := range []string{"ti               needed by sandbox", "runs t10-agents, agent-ti", "OK"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("plan output lacks %q:\n%s", want, buf.String())
+		}
+	}
+}
+
+func TestSoftLinkWithOneEndOffIsANote(t *testing.T) {
+	p := mkPlan(t, modules("  ti: on\n"))
+	ok(t, p)
+	if !hasLine(p.Notes, "ti has no memory tools: memory is off") {
+		t.Fatalf("notes %v", p.Notes)
+	}
+}
+
+func TestReleaseWithoutModuleImage(t *testing.T) {
+	dir := t.TempDir()
+	c, _ := config.Parse([]byte("target: compose\nrelease: small\nmodules:\n  knowledge: on\n"), filepath.Join(dir, "t10.yaml"), testEnv)
+	rel, _ := fs.ReadFile(t10deploy.Releases(), release0+".yaml")
+	small := strings.Replace(strings.Replace(string(rel), "release: "+release0, "release: small", 1), "  t10-knowledge:", "  #", 1)
+	p, err := Check(c, Options{Releases: fstest.MapFS{"small.yaml": {Data: []byte(small)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, p, "release small has no t10-knowledge image")
+}
+
+// --- deploy/modules ---
+
+func TestExternalAgentsNeeds(t *testing.T) {
+	p := mkPlan(t, modules("  external-agents: on\n"))
+	ok(t, p)
+	for _, id := range []string{"tools", "automations", "control", "gateway"} {
+		if !p.IsOn(id) || !strings.HasPrefix(p.Reasons[id], "needed by ") {
+			t.Errorf("%s: %q", id, p.Reasons[id])
+		}
+	}
+}
+
+func TestNeededModuleTurnedOff(t *testing.T) {
+	wantError(t, mkPlan(t, modules("  ti: on\n  gateway: off\n")), "ti needs gateway")
+}
+
+func TestKnowledgeAlone(t *testing.T) {
+	p := mkPlan(t, modules("  knowledge: on\n"))
+	ok(t, p)
+	if strings.Join(p.On, ",") != "core,knowledge" {
+		t.Fatalf("on %v", p.On)
+	}
+}
+
+func TestConsoleNeeds(t *testing.T) {
+	p := mkPlan(t, modules("  console: on\n"))
+	ok(t, p)
+	if !p.IsOn("control") || !p.IsOn("gateway") {
+		t.Fatalf("on %v", p.On)
+	}
+}
+
+func TestSettingChecks(t *testing.T) {
+	wantError(t, mkPlanEnv(t, modules("  voice: {speech_api_key: \"${MY_SPEECH_KEY}\"}\n"), testEnv), "MY_SPEECH_KEY isn't set")
+	ok(t, mkPlanEnv(t, "", testEnv)) // voice off: its settings aren't checked
+	wantError(t, mkPlan(t, modules("  knowledge: {vectors: qdrant}\n")), "knowledge.qdrant_url is required when vectors is qdrant")
+	wantError(t, mkPlan(t, modules("  voice: {stt: whisper}\n")), "want one of openai, qwen")
+	wantError(t, mkPlan(t, modules("  voice: {sst: openai}\n")), "did you mean stt")
+}
+
+func TestSandboxAcknowledgement(t *testing.T) {
+	wantError(t, mkPlan(t, modules("  sandbox: on\n")), "acknowledge: docker-socket")
+	wantError(t, mkPlan(t, "mode: production\nexpose: {domain: example.com}\n"+modules("  sandbox: {acknowledge: docker-socket}\n")), "allow_in_production")
+	ok(t, mkPlan(t, "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n"+modules("  sandbox: on\n")))
+}
+
+func TestModulePathsAndClash(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "ops.yaml"), []byte("id: ops\ntitle: Ops\nrequires: [console]\n"), 0o644)
+	c, _ := config.Parse([]byte("target: compose\nrelease: "+release0+"\nmodule_paths: ["+dir+"]\nmodules:\n  ops: on\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+	p, err := Check(c, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(t, p)
+	if p.Reasons["console"] != "needed by ops" || !p.IsOn("gateway") {
+		t.Fatalf("reasons %v", p.Reasons)
+	}
+	os.WriteFile(filepath.Join(dir, "knowledge.yaml"), []byte("id: knowledge\n"), 0o644)
+	if _, err := Check(c, Options{}); err == nil || !strings.Contains(err.Error(), "module knowledge is in both") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCatalogHasModules(t *testing.T) {
+	cat, err := catalog.Load(t10deploy.Modules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "core,gateway,control,tools,ti,knowledge,memory,automations,sandbox,voice,console,external-agents"
+	if got := strings.Join(cat.IDs(), ","); got != want {
+		t.Fatalf("catalog %s\nwant    %s", got, want)
+	}
+	needs := map[string]string{"gateway": "core", "control": "core,gateway", "tools": "core,gateway", "ti": "core,gateway",
+		"knowledge": "core", "memory": "core", "automations": "core", "sandbox": "core,ti", "voice": "core",
+		"console": "core,control", "external-agents": "core,tools,automations,control"}
+	for id, n := range needs {
+		if got := strings.Join(cat.Modules[id].Needs(), ","); got != n {
+			t.Errorf("%s needs %s, want %s", id, got, n)
+		}
+	}
+}
+
+func TestCycleRefused(t *testing.T) {
+	_, err := catalog.Load(fstest.MapFS{
+		"core.yaml": {Data: []byte("id: core\n")},
+		"a.yaml":    {Data: []byte("id: a\nrequires: [b]\n")},
+		"b.yaml":    {Data: []byte("id: b\nrequires: [a]\n")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "need each other") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestMalformedModuleNamesFileAndKey(t *testing.T) {
+	_, err := catalog.Load(fstest.MapFS{"core.yaml": {Data: []byte("id: core\nservcies: {}\n")}})
+	if err == nil || !strings.Contains(err.Error(), "core.yaml") || !strings.Contains(err.Error(), "servcies") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// --- wiring, on the compose target ---
+
+func render(t *testing.T, p *plan.Plan) (*compose.Result, *wire.Wire) {
+	t.Helper()
+	ok(t, p)
+	store := secrets.Local()
+	state := t.TempDir()
+	if p.Config.Mode == "production" {
+		var err error
+		if store, err = secrets.Open(state, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := wire.New(p, store, "./config/"+p.Config.Name)
+	res, err := compose.Render(w, compose.Options{OutDir: p.Config.Dir, File: "compose.yml", StateDir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	return res, w
+}
+
+func env(t *testing.T, w *wire.Wire, svc string) map[string]string {
+	t.Helper()
+	vars, err := w.Env(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, v := range vars {
+		out[v.Key.Value] = v.Value.Text
+	}
+	return out
+}
+
+func TestWorkbenchModules(t *testing.T) {
+	_, w := render(t, mkPlan(t, modules("  knowledge: on\n")))
+	got := env(t, w, "workbench")["MODULE_URLS"]
+	if got != "collab=http://t10-collab:8082,knowledge=http://t10-knowledge:18050" {
+		t.Fatalf("MODULE_URLS %s", got)
+	}
+}
+
+func TestTiToolsFollowServers(t *testing.T) {
+	res, w := render(t, mkPlan(t, modules("  ti: on\n  knowledge: on\n")))
+	e := env(t, w, "agent-ti")
+	if e["KNOWLEDGE_MCP_URL"] != "http://t10-knowledge:18050/mcp" {
+		t.Fatalf("KNOWLEDGE_MCP_URL %q", e["KNOWLEDGE_MCP_URL"])
+	}
+	for _, k := range []string{"MEMORY_MCP_URL", "WORKSPACE_MCP_URL"} {
+		if _, ok := e[k]; ok {
+			t.Errorf("%s set with its module off", k)
+		}
+	}
+	if e["GRANT_AUDIENCES"] != "agent-ti,t10-collab,t10-knowledge,ai-gateway-llm" {
+		t.Fatalf("audiences %s", e["GRANT_AUDIENCES"])
+	}
+	if strings.Contains(e["GRANT_ACTIONS"], "memory:") || strings.Contains(e["GRANT_ACTIONS"], "workspace:") || !strings.Contains(e["GRANT_ACTIONS"], "knowledge:read") {
+		t.Fatalf("actions %s", e["GRANT_ACTIONS"])
+	}
+	// The same grant in auth-server's clients.yaml.
+	clients := file(t, res, "clients.yaml")
+	if !strings.Contains(clients, "- name: agent-ti") ||
+		!strings.Contains(clients, "audiences: [agent-ti, t10-collab, t10-knowledge, ai-gateway-llm]") {
+		t.Fatalf("clients.yaml:\n%s", clients)
+	}
+	for _, a := range strings.Split(e["GRANT_ACTIONS"], ",") {
+		if !strings.Contains(clients, a) {
+			t.Errorf("clients.yaml lacks %s", a)
+		}
+	}
+}
+
+func file(t *testing.T, res *compose.Result, name string) string {
+	t.Helper()
+	for _, f := range res.Files {
+		if filepath.Base(f.Name) == name {
+			return string(f.Data)
+		}
+	}
+	t.Fatalf("no file %s", name)
+	return ""
+}
+
+func TestDatabasesAndSeed(t *testing.T) {
+	res, w := render(t, mkPlan(t, ""))
+	if strings.Contains(file(t, res, "init-db.sql"), "knowledge") {
+		t.Fatal("knowledge database with knowledge off")
+	}
+	if _, ok := env(t, w, "seed")["T10_KNOWLEDGE_SECRET"]; ok {
+		t.Fatal("knowledge secret with knowledge off")
+	}
+	if !strings.Contains(string(res.Compose), "T10_COLLAB_SECRET") || strings.Contains(string(res.Compose), "T10_KNOWLEDGE_SECRET") {
+		t.Fatal("seed's accounts")
+	}
+}
+
+func TestAutomationsAndCollab(t *testing.T) {
+	_, w := render(t, mkPlan(t, modules("  automations: on\n")))
+	if env(t, w, "t10-collab")["AUTOMATIONS_URL"] != "http://t10-automations:18030" {
+		t.Fatal("collab's AUTOMATIONS_URL")
+	}
+	if env(t, w, "t10-automations")["RUN_RESULTS"] != "collab=http://t10-collab:8082" {
+		t.Fatal("RUN_RESULTS")
+	}
+	if env(t, w, "t10-automations")["AGENT_URL"] != "http://agent-pi:9800/agent" {
+		t.Fatalf("AGENT_URL without the gateway: %s", env(t, w, "t10-automations")["AGENT_URL"])
+	}
+}
+
+func TestMemoryWithoutTi(t *testing.T) {
+	_, w := render(t, mkPlan(t, modules("  memory: on\n")))
+	if !strings.Contains(env(t, w, "workbench")["MODULE_URLS"], "memory=") || env(t, w, "t10-collab")["GROUP_READERS"] != "t10-memory" {
+		t.Fatal("memory's links")
+	}
+	if strings.Contains(env(t, w, "agent-pi")["GRANT_AUDIENCES"], "t10-memory") {
+		t.Fatal("agent-pi doesn't use memory")
+	}
+}
+
+func TestVoiceAgentTable(t *testing.T) {
+	_, w := render(t, mkPlan(t, modules("  voice: on\n  ti: on\n")))
+	if got := env(t, w, "t10-livekit-agent")["AGENT_URLS"]; got != "assistant.quickstart-0=http://agent-pi:9800,ti.agent-ti-0=http://agent-ti:18120/agents/ti" {
+		t.Fatalf("AGENT_URLS %s", got)
+	}
+	_, w = render(t, mkPlan(t, modules("  voice: on\n")))
+	if got := env(t, w, "t10-livekit-agent")["AGENT_URLS"]; got != "assistant.quickstart-0=http://agent-pi:9800" {
+		t.Fatalf("AGENT_URLS %s", got)
+	}
+}
+
+func TestToolsGateway(t *testing.T) {
+	_, w := render(t, mkPlan(t, modules("  ti: on\n  knowledge: on\n  memory: on\n  tools: on\n")))
+	e := env(t, w, "agent-ti")
+	if e["COLLAB_MCP_URL"] != "http://ai-gateway-tools:18095/mcp/collab" || e["KNOWLEDGE_MCP_URL"] != "http://ai-gateway-tools:18095/mcp/knowledge" {
+		t.Fatalf("%v", e)
+	}
+	if e["MEMORY_MCP_URL"] != "" || e["MEMORY_MCP_SERVER"] != "modules" || e["MODULES_MCP_URL"] != "http://ai-gateway-tools:18095/mcp/modules" {
+		t.Fatalf("memory through /mcp/modules: %v", e)
+	}
+	ts := env(t, w, "ai-gateway-tools")["TOOL_SERVERS"]
+	if ts != "collab=t10-collab@http://t10-collab:8082/mcp,knowledge=t10-knowledge@http://t10-knowledge:18050/mcp,memory=t10-memory@http://t10-memory:18250/mcp" {
+		t.Fatalf("TOOL_SERVERS %s", ts)
+	}
+	if env(t, w, "auth-server")["AUTH_TOOL_GATEWAY"] != "true" {
+		t.Fatal("AUTH_TOOL_GATEWAY")
+	}
+}
+
+func TestLightCallsProviderDirectly(t *testing.T) {
+	_, w := render(t, mkPlan(t, ""))
+	e := env(t, w, "agent-pi")
+	if e["LLM_IDENTITY_HEADERS"] != "none" || !strings.HasPrefix(e["LLM_BASE_URL"], "${LLM_BASE_URL") {
+		t.Fatalf("%v", e)
+	}
+	_, w = render(t, mkPlan(t, modules("  gateway: on\n")))
+	e = env(t, w, "agent-pi")
+	if e["LLM_IDENTITY_HEADERS"] != "gateway" || e["LLM_BASE_URL"] != "http://ai-gateway-llm:18080/v1" {
+		t.Fatalf("%v", e)
+	}
+	if env(t, w, "workbench")["AGENT_URLS"] != "assistant=http://ai-gateway-agent:18090" {
+		t.Fatal("workbench through the router")
+	}
+}
+
+func TestQdrantLink(t *testing.T) {
+	envs := map[string]string{"QK": "q", "EK": "e"}
+	for k, v := range testEnv {
+		envs[k] = v
+	}
+	p := mkPlanEnv(t, modules(`  knowledge:
+    vectors: qdrant
+    qdrant_url: http://qdrant:6333
+    qdrant_api_key: "${QK}"
+    embedding_url: http://ai-gateway-llm:18080/v1
+    embedding_api_key: "${EK}"
+    embedding_provider_model: text-embedding-v3
+    embedding_dimensions: 1024
+`), envs)
+	_, w := render(t, p)
+	if e := env(t, w, "t10-knowledge"); e["QDRANT_URL"] != "http://qdrant:6333" || e["EMBEDDING_DIMENSIONS"] != "1024" {
+		t.Fatalf("%v", e)
+	}
+}
+
+// --- deploy/compose ---
+
+func TestLocalRendersAreIdentical(t *testing.T) {
+	y := modules("  ti: on\n  voice: on\n  console: on\n")
+	a, _ := render(t, mkPlan(t, y))
+	b, _ := render(t, mkPlan(t, y))
+	if !bytes.Equal(a.Compose, b.Compose) {
+		t.Fatal("two local renders differ")
+	}
+}
+
+func TestProductionKeepsSecretsOutOfOutput(t *testing.T) {
+	p := mkPlan(t, "mode: production\nexpose:\n  domain: example.com\n"+modules("  ti: on\n  console: on\n"))
+	ok(t, p)
+	state := t.TempDir()
+	store, _ := secrets.Open(state, false)
+	w := wire.New(p, store, "./config/x")
+	res, err := compose.Render(w, compose.Options{OutDir: p.Config.Dir, File: "compose.yml", StateDir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Save()
+	all := string(res.Compose)
+	for _, f := range res.Files {
+		all += string(f.Data)
+	}
+	for _, name := range store.Names() {
+		v := store.Values[name]
+		if len(v) >= 8 && strings.Contains(all, v) {
+			t.Errorf("secret %s is in the output", name)
+		}
+	}
+	if !strings.Contains(all, "env_file:") || strings.Contains(all, "ports:") {
+		t.Fatal("production: secrets through env files, and no published ports")
+	}
+	if !strings.Contains(all, "https://t10-workbench.example.com") || !strings.Contains(all, `AUTH_DEV_MODE: "false"`) {
+		t.Fatal("production addresses and dev mode")
+	}
+	// A second render keeps every secret.
+	store2, _ := secrets.Open(state, false)
+	w2 := wire.New(p, store2, "./config/x")
+	if _, err := compose.Render(w2, compose.Options{OutDir: p.Config.Dir, File: "compose.yml", StateDir: state}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range store.Names() {
+		if store2.Values[name] != store.Values[name] {
+			t.Errorf("secret %s changed", name)
+		}
+	}
+}
+
+func TestPortOffsetAndLoopback(t *testing.T) {
+	res, _ := render(t, mkPlan(t, "expose:\n  compose: {port_offset: 10000}\n"+modules("  voice: on\n")))
+	c := string(res.Compose)
+	if !strings.Contains(c, `"127.0.0.1:18083:8083"`) || strings.Contains(c, "28083") {
+		t.Fatal("workbench on 18083")
+	}
+	for _, p := range []string{"127.0.0.1:8890:7880", "127.0.0.1:8891:8891", "127.0.0.1:8892:8892/udp"} {
+		if !strings.Contains(c, p) {
+			t.Errorf("LiveKit port %s", p)
+		}
+	}
+	if strings.Contains(c, "|| exit 0") {
+		t.Fatal("a healthcheck that can't fail")
+	}
+}
+
+// allCombinations renders every valid combination of the catalog's modules on
+// a target and calls check on each.
+func allCombinations(t *testing.T, target string, check func(*plan.Plan, *wire.Wire, string)) int {
+	cat, _ := catalog.Load(t10deploy.Modules())
+	var optional []string
+	for _, id := range cat.IDs() {
+		if id != catalog.Core {
+			optional = append(optional, id)
+		}
+	}
+	seen := map[string]bool{}
+	n := 0
+	for mask := 0; mask < 1<<len(optional); mask++ {
+		var y strings.Builder
+		y.WriteString("modules:\n")
+		for i, id := range optional {
+			if mask&(1<<i) != 0 {
+				switch id {
+				case "sandbox":
+					y.WriteString("  sandbox: {acknowledge: docker-socket}\n")
+				default:
+					y.WriteString("  " + id + ": on\n")
+				}
+			}
+		}
+		head := ""
+		if target == "kubernetes" {
+			head = "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n"
+		}
+		p := mkPlan(t, head+y.String())
+		if !p.OK() {
+			t.Fatalf("plan: %v", p.Errors)
+		}
+		key := strings.Join(p.On, ",")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		n++
+		w := wire.New(p, secrets.Local(), "./config/x")
+		check(p, w, key)
+	}
+	return n
+}
+
+func TestNoDanglingNames(t *testing.T) {
+	for _, target := range []string{"compose", "kubernetes"} {
+		n := allCombinations(t, target, func(p *plan.Plan, w *wire.Wire, key string) {
+			for _, svc := range w.Services() {
+				vars, err := w.Env(svc)
+				if err != nil {
+					t.Fatalf("%s: %v", key, err)
+				}
+				for _, v := range vars {
+					for _, h := range wire.HostsIn(v.Value.Text) {
+						if !w.Has(h) {
+							t.Errorf("%s [%s]: %s's %s names %s, which doesn't run", target, key, svc, v.Key.Value, h)
+						}
+					}
+				}
+			}
+		})
+		if n < 100 {
+			t.Fatalf("%s: only %d combinations", target, n)
+		}
+	}
+}
+
+// RequiredEnv is the catalog test of "module files agree with the services":
+// every setting a service needs to start is in its rendered environment.
+func requiredEnvMissing(w *wire.Wire) []string {
+	var out []string
+	for _, name := range w.Services() {
+		s := w.Service(name)
+		vars, _ := w.Env(name)
+		have := map[string]bool{}
+		for _, v := range vars {
+			if v.Value.Text != "" {
+				have[v.Key.Value] = true
+			}
+		}
+		for _, req := range s.RequiredEnv {
+			if !have[req] {
+				out = append(out, name+" "+req)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestModulesAloneHaveRequiredEnv(t *testing.T) {
+	cat, _ := catalog.Load(t10deploy.Modules())
+	for _, target := range []string{"compose", "kubernetes"} {
+		for _, id := range cat.IDs() {
+			y := "modules:\n  " + id + ": on\n"
+			if id == "sandbox" {
+				y = "modules:\n  sandbox: {acknowledge: docker-socket}\n"
+			}
+			if target == "kubernetes" {
+				y = "target: kubernetes\nexpose:\n  kubernetes: {components: /tmp}\n" + y
+			}
+			p := mkPlan(t, y)
+			ok(t, p)
+			if m := requiredEnvMissing(wire.New(p, secrets.Local(), "x")); len(m) > 0 {
+				t.Errorf("%s %s: missing %v", target, id, m)
+			}
+		}
+	}
+}
+
+func TestDroppedRequiredSettingFails(t *testing.T) {
+	data, _ := fs.ReadFile(t10deploy.Modules(), "console.yaml")
+	broken := strings.Replace(string(data), `      GATEWAY_AUDIT_URL: "{url:ai-gateway-llm}"`+"\n", "", 1)
+	if broken == string(data) {
+		t.Fatal("console.yaml changed: update this test")
+	}
+	files := fstest.MapFS{}
+	entries, _ := fs.ReadDir(t10deploy.Modules(), ".")
+	for _, e := range entries {
+		if !e.IsDir() {
+			d, _ := fs.ReadFile(t10deploy.Modules(), e.Name())
+			files[e.Name()] = &fstest.MapFile{Data: d}
+		}
+	}
+	files["console.yaml"] = &fstest.MapFile{Data: []byte(broken)}
+	c, _ := config.Parse([]byte("target: compose\nrelease: "+release0+"\nmodules:\n  console: on\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+	p, err := Check(c, Options{Catalog: []fs.FS{files}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := requiredEnvMissing(wire.New(p, secrets.Local(), "x"))
+	if len(m) != 1 || m[0] != "t10-console GATEWAY_AUDIT_URL" {
+		t.Fatalf("missing %v", m)
+	}
+}
+
+func dockerCompose(t *testing.T) bool {
+	t.Helper()
+	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs docker compose for this test")
+		}
+		t.Skip("no docker compose here")
+	}
+	return true
+}
+
+func TestComposeConfigParses(t *testing.T) {
+	dockerCompose(t)
+	cat, _ := catalog.Load(t10deploy.Modules())
+	configs := map[string]string{"all": "modules:\n"}
+	for _, id := range cat.IDs() {
+		line := "  " + id + ": on\n"
+		if id == "sandbox" {
+			line = "  sandbox: {acknowledge: docker-socket}\n"
+		}
+		configs[id] = "modules:\n" + line
+		configs["all"] += line
+	}
+	configs["production"] = "mode: production\nexpose:\n  domain: example.com\n" +
+		strings.Replace(configs["all"], "{acknowledge: docker-socket}", "{acknowledge: docker-socket, allow_in_production: true}", 1)
+	for name, y := range configs {
+		p := mkPlan(t, y)
+		ok(t, p)
+		out := t.TempDir()
+		var buf bytes.Buffer
+		if _, err := RenderPlan(&buf, p, Options{Out: out, State: t.TempDir()}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		cmd := exec.Command("docker", "compose", "-f", filepath.Join(out, "compose.yml"), "config", "-q")
+		cmd.Env = append(os.Environ(), "LLM_BASE_URL=x", "LLM_API_KEY=y")
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: docker compose config: %v\n%s", name, err, b)
+		}
+	}
+}
+
+func TestRenderWritesNothingOnAFailedCheck(t *testing.T) {
+	p := mkPlan(t, modules("  knowledge: {vectors: qdrant}\n"))
+	out := filepath.Join(t.TempDir(), "out")
+	var buf bytes.Buffer
+	if _, err := RenderPlan(&buf, p, Options{Out: out}); err == nil {
+		t.Fatal("want an error")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("render wrote output despite an error")
+	}
+}
+
+func TestEnvLinkForOutputElsewhere(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("LLM_BASE_URL=x\nLLM_API_KEY=y\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "t10.yaml"), []byte("target: compose\nrelease: "+release0+"\n"), 0o644)
+	var buf bytes.Buffer
+	if _, err := Render(&buf, Options{Config: filepath.Join(dir, "t10.yaml")}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Readlink(filepath.Join(dir, ".t10", ".env"))
+	if err != nil || link != "../.env" {
+		t.Fatalf("link %q %v", link, err)
+	}
+}
+
+// Shipped releases name every image the catalog runs.
+func TestReleaseCoversCatalog(t *testing.T) {
+	rel, err := release.Load(t10deploy.Releases(), release0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, _ := catalog.Load(t10deploy.Modules())
+	for _, id := range cat.IDs() {
+		for _, s := range cat.Modules[id].ServiceList() {
+			if _, ok := rel.Image(s.Image); s.Image != "" && !ok {
+				t.Errorf("release lacks %s (%s)", s.Image, id)
+			}
+		}
+	}
+}
+
+func TestModulesDocCurrent(t *testing.T) {
+	var buf bytes.Buffer
+	if err := ModulesDoc(&buf); err != nil {
+		t.Fatal(err)
+	}
+	have, _ := os.ReadFile("../../docs/modules.md")
+	if !bytes.Equal(have, buf.Bytes()) {
+		t.Fatal("docs/modules.md is out of date: go run ./cmd/t10-deploy modules --doc > docs/modules.md")
+	}
+}
+
+func TestCheckFindsAHandEdit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "t10.all.yaml")
+	os.WriteFile(cfg, []byte("target: compose\nrelease: "+release0+"\nmodules:\n  ti: on\n"), 0o644)
+	o := Options{Config: cfg, Out: dir, File: "compose.all.yml"}
+	var buf bytes.Buffer
+	if _, err := Render(&buf, o); err != nil {
+		t.Fatal(err)
+	}
+	o.Check = true
+	if _, err := Render(&buf, o); err != nil {
+		t.Fatalf("fresh output reported stale: %v\n%s", err, buf.String())
+	}
+	path := filepath.Join(dir, "compose.all.yml")
+	data, _ := os.ReadFile(path)
+	os.WriteFile(path, append(data, []byte("# a hand edit\n")...), 0o644)
+	buf.Reset()
+	if _, err := Render(&buf, o); err == nil || !strings.Contains(buf.String(), "out of date: ") || !strings.Contains(buf.String(), "compose.all.yml") || !strings.Contains(buf.String(), "edit t10.all.yaml") {
+		t.Fatalf("got %v\n%s", err, buf.String())
+	}
+}
+
+// docker compose up --wait fails on a one-shot that exits unless something
+// waits on it with service_completed_successfully.
+func TestEveryOneShotIsWaitedOn(t *testing.T) {
+	allCombinations(t, "compose", func(p *plan.Plan, w *wire.Wire, key string) {
+		res, err := compose.Render(w, compose.Options{OutDir: t.TempDir(), File: "compose.yml", StateDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Services map[string]struct {
+				DependsOn map[string]struct {
+					Condition string `yaml:"condition"`
+				} `yaml:"depends_on"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(res.Compose, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range w.Services() {
+			if !w.Service(name).OneShot {
+				continue
+			}
+			waited := false
+			for _, s := range doc.Services {
+				if s.DependsOn[name].Condition == "service_completed_successfully" {
+					waited = true
+				}
+			}
+			if !waited {
+				t.Errorf("[%s] nothing waits on one-shot %s", key, name)
+			}
+		}
+	})
+}

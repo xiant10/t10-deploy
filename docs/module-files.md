@@ -1,0 +1,108 @@
+---
+title: Module files
+audience: contributor
+kind: reference
+status: current
+summary: The format of a module file - services, needs, links, settings, secrets and what a module provides - and how an add-on in another repo ships one.
+---
+
+# Module files
+
+Each file in `modules/` is one module, named after its `id`. The renderer reads them as data: its code knows no module by name except `core`. [../README.md](../README.md) says what modules are for; [modules.md](modules.md) is generated from these files.
+
+```yaml
+id: knowledge
+title: Knowledge
+summary: Document upload and search for people and agents.
+order: 50                  # position in output and listings, after core
+requires: []               # hard needs; core is implied
+
+settings:
+  vectors: {type: enum, values: ["off", qdrant], default: "off", doc: ...}
+  qdrant_url: {required_when: {vectors: qdrant}}
+
+databases: [knowledge]
+secrets:
+  t10_knowledge: {shape: hex, dev: dev-only-t10-knowledge-service-secret-change-me}
+accounts:
+  - {seed_env: T10_KNOWLEDGE_SECRET, secret: t10_knowledge}
+
+provides:
+  workbench: {id: knowledge, service: t10-knowledge}
+  mcp:
+    - {server: knowledge, service: t10-knowledge, path: /mcp, audience: t10-knowledge, actions: [knowledge:read], via_tools: path}
+
+links:
+  - with: [control]
+    env:
+      t10-knowledge: {AGENT_CONTROL_URL: "{url:t10-agent-control}"}
+    note: Shown by plan when control is off.
+
+services:
+  t10-knowledge:
+    image: t10-knowledge   # a name in the release
+    port: 18050            # in Compose
+    kube_port: 18050       # its Service's port on a cluster; default: port
+    host_port: 8050        # published at this plus port_offset in local Compose
+    required_env: [DATABASE_URL, AUTH_ISSUER, AUTH_URL, AUTH_CLIENT_SECRET]
+    env: {...}             # both targets
+    env_by_mode: {production: {...}}
+    compose: {...}         # the rest of the Compose service: healthcheck, volumes, depends_on, Compose-only environment
+    kubernetes: {kind: Deployment}   # where its wired env lands; skip: true for Compose-only services
+
+kubernetes:
+  resources: [t10-knowledge/deploy/k8s]   # relative to expose.kubernetes.components
+  components: []
+  infra: {}                # infra: a kustomization applied when that infra is internal
+```
+
+## References
+
+Values may hold these references, and nothing else is evaluated:
+
+| Reference | Compose | Kubernetes |
+| --- | --- | --- |
+| `{url:svc}` | `http://svc:port` | `http://svc.<ns>.svc.cluster.local:kube_port` |
+| `{public:svc}` | `http://127.0.0.1:<host port>`, or `https://<public_host>.<domain>` | the same with the Service port, or the domain |
+| `{issuer:svc}` | as `{public:...}`, with `localhost` in local mode | the same |
+| `{ws:svc}`, `{ws_public:svc}` | the same as `ws://` or `wss://` | the same |
+| `{secret:name}`, `{sha256:name}` | a secret, or its SHA-256 for `clients.yaml` | the same, through a Secret |
+| `{db:name}` | that database's URL | the same, or a key of the existing Secret |
+| `{setting:key}`, `{setting:module.key}` | a setting; `${...}` left for Compose | filled in |
+| `{image:name}` | the release's pin | the same |
+| `{list:modules}`, `{list:agents}`, `{list:agents_routed}`, `{list:replicas}`, `{list:grant_actions:svc}`, `{list:grant_audiences:svc}`, `{list:tool_servers}`, `{list:tool_module_servers}` | the shared lists, from what the modules that are on provide | the same |
+| `{mcp:server}`, `{mcp_server:server}`, `{tools}`, `{modules_mcp}`, `{router}` | where a harness reaches a server, directly or through the tool gateway | the same |
+| `{file:name}` | a rendered file: `clients.yaml`, `agent-routes.json`, `init-db.sql`, `permissions` | a ConfigMap |
+| `{bind}`, `{hostport:svc}`, `{dev}`, `{mode}`, `{name}`, `{ns}` | the config's values | the same |
+
+A value that names something not deployed (`{mcp:memory}` with memory off) is left out, so the variable isn't set at all.
+
+## What a module provides
+
+| Key | Becomes |
+| --- | --- |
+| `workbench` | An entry in workbench's `MODULE_URLS` |
+| `mcp` | MCP URLs on the harnesses that `use` the server, their grant actions and audiences, their `clients.yaml` runtimes, and `TOOL_SERVERS` when `tools` is on. `via_tools: modules` goes through `/mcp/modules`; `module: true` lists it in `TOOL_MODULE_SERVERS` |
+| `harness` | A replica in every agent table, a pool and an agent in `agent-routes.json`, a `clients.yaml` runtime with the same grant as its environment |
+| `runtimes` | `clients.yaml` runtimes. `of: harnesses` is the union of every harness that is on, less `exclude`; `router: true` puts the router's audience first |
+| `runtime_audiences` | Audiences added to another module's runtime |
+| `clients` | OAuth clients in `clients.yaml`, written as there, with references |
+| `permissions` | Permission catalog files for auth-server |
+| `agents` | More agents in `agent-routes.json` |
+| `model`, `router`, `tools` | The model gateway, the agent router and the tool gateway, which the lists above route through when they're on |
+
+## Links
+
+A link applies when every module in `with` is on and every setting in `when` has its value; with neither, it always applies. `env` sets variables on another module's services, replacing in place; `compose` patches Compose keys, appending to lists and merging maps. `note` is shown by `plan` when a module in `with` is off.
+
+## Host access
+
+`acknowledge.<target>` names a host access a module needs on that target: `plan` fails unless the module's `acknowledge` setting has that name, and in production unless the setting `production` names is true.
+
+## Required settings
+
+`required_env` lists what the service refuses to start without, from its `internal/config`. `make test` renders each module alone on both targets and fails when one of these is missing or empty.
+
+## An add-on's module file
+
+A repo outside this one keeps its module file in its own tree, such as `deploy/ops.yaml`, and a config names the directory under `module_paths`. The same format and checks apply; a module id that's already in the catalog is an error, naming both files. Its images must be in the release the config names, or in a release file of its own that the person adds.

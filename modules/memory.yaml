@@ -1,0 +1,68 @@
+# t10-memory: what a person's, a team's and the company's assistants know.
+# Team memory follows collab's work groups.
+id: memory
+title: Memory
+summary: Person, team and company memory for assistants.
+order: 60
+
+databases: [memory]
+
+secrets:
+  t10_memory: {shape: hex, dev: dev-only-t10-memory-service-secret-change-me}
+
+accounts:
+  - {seed_env: T10_MEMORY_SECRET, secret: t10_memory}
+
+provides:
+  workbench: {id: memory, service: t10-memory}
+  mcp:
+    - server: memory
+      service: t10-memory
+      path: /mcp
+      audience: t10-memory
+      actions: [memory:read, memory:propose, memory:act, memory:apply]
+      via_tools: modules
+      module: true
+  permissions: [files/permissions/memory.yaml]
+
+links:
+  - env:
+      # Who may read who is on which work group: t10-memory, for team memory.
+      t10-collab:
+        GROUP_READERS: t10-memory
+      # The business permission catalog: each module that checks entitlements has its file here.
+      auth-server:
+        AUTH_PERMISSIONS_DIR: /etc/t10-auth/permissions
+    compose:
+      auth-server:
+        volumes:
+          - "{file:permissions}:/etc/t10-auth/permissions:ro"
+
+services:
+  t10-memory:
+    image: t10-memory
+    port: 18250
+    host_port: 8250
+    required_env: [DATABASE_URL, AUTH_ISSUER, AUTH_CLIENT_SECRET]
+    env:
+      DATABASE_URL: "{db:memory}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:t10_memory}"
+      # Team memory follows collab's work groups.
+      GROUP_MODULES: "collab={url:t10-collab}"
+    compose:
+      restart: unless-stopped
+      environment:
+        MEMORY_LISTEN_ADDR: ":18250"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:18250/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        t10-collab:
+          condition: service_healthy
+
+kubernetes:
+  resources: [t10-memory/deploy/k8s]

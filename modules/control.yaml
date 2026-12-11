@@ -1,0 +1,93 @@
+# t10-agent-control: routes that change with no deploy, tenant agent settings
+# and model keys, teammates, skills. Its first routes come from the agents and
+# harnesses that are on.
+id: control
+title: Agent control
+summary: Runtime routing, tenant agent settings and model keys, agent teammates and skills.
+order: 20
+requires: [gateway]
+
+databases: [agent_control]
+
+secrets:
+  model_key: {shape: base64, dev: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  control_gateway: {shape: hex, dev: dev-agent-control-gateway-key}
+
+provides:
+  workbench: {id: agents, service: t10-agent-control}
+
+links:
+  - env:
+      agent-pi:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+      ai-gateway-llm:
+        AGENT_CONTROL_GATEWAY_KEY: "{secret:control_gateway}"
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+      ai-gateway-agent:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+    compose:
+      # Routes before routing; waiting on the one-shot also lets up --wait treat
+      # its exit as done.
+      ai-gateway-agent:
+        depends_on:
+          agent-routes:
+            condition: service_completed_successfully
+
+services:
+  t10-agent-control:
+    image: t10-agent-control
+    port: 8085
+    kube_port: 18010
+    host_port: 8085
+    required_env: [AUTH_ISSUER, DATABASE_URL]
+    env:
+      DATABASE_URL: "{db:agent_control}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      WORKBENCH_URL: "{public:workbench}"
+      MODEL_KEY: "{secret:model_key}"
+      # Its own client on the gateway, to check tenants' keys before it stores them.
+      MODEL_GATEWAY_URL: "{url:ai-gateway-llm}"
+      MODEL_GATEWAY_KEY: "{secret:control_gateway}"
+    compose:
+      restart: unless-stopped
+      environment:
+        AGENT_CONTROL_LISTEN_ADDR: ":8085"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8085/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        auth-server:
+          condition: service_healthy
+
+  # Publishes the first routing configuration. Until one exists, the console's
+  # Fleet page warns and the skills feed answers 403. It skips if one is live.
+  agent-routes:
+    image: t10-agent-control
+    one_shot: true
+    kubernetes: {skip: true}
+    env:
+      DATABASE_URL: "{db:agent_control}"
+      MODEL_KEY: "{secret:model_key}"
+      MODEL_GATEWAY_URL: "{url:ai-gateway-llm}"
+      MODEL_GATEWAY_KEY: "{secret:control_gateway}"
+    compose:
+      entrypoint:
+        - /bin/sh
+        - -c
+        - |
+          if agentctl status | grep -q '^revision [1-9]'; then
+            echo "routes already published"
+          else
+            agentctl import /routes.json --reason "t10-deploy routes"
+          fi
+      volumes:
+        - "{file:agent-routes.json}:/routes.json:ro"
+      depends_on:
+        t10-agent-control:
+          condition: service_healthy
+
+kubernetes:
+  resources: [t10-agent-control/deploy/k8s]

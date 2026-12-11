@@ -1,0 +1,128 @@
+# agent-ti with the agents t10-agents ships: the Ti Assistant, tenant
+# customization and agent teammates.
+id: ti
+title: Ti Assistant
+summary: agent-ti and its agents, with tenant customization and agent teammates.
+order: 40
+requires: [gateway]
+
+secrets:
+  agent_ti: {shape: hex, dev: dev-only-agent-ti-service-secret-change-me}
+
+accounts:
+  - {seed_env: AGENT_TI_SECRET, secret: agent_ti}
+
+provides:
+  harness:
+    agent: ti
+    instance: agent-ti-0
+    service: agent-ti
+    path: /agents/ti
+    audience: agent-ti
+    actions: [agent:use, work:read, work:propose, work:act, work:apply, work:write, work:send]
+    uses: [collab, knowledge, memory, workspace]
+    runtime:
+      optional: true
+    pool:
+      agent: ti
+      state: active
+      harness: ti
+      audience: agent-ti
+      capabilities: [durable_runs, steer, interrupt, voice, retry, background_tasks, tenant_config]
+      tools_via_gateway: true
+    entry:
+      title: Ti Assistant
+      routes: [{pool: ti}]
+      tenant_agents:
+        customize: true
+        models: [chat]
+        teammates: true
+        teammate_keep_tools:
+          - collab:work_brief
+          - collab:work_get
+          - collab:work_accept
+          - collab:work_decline
+          - collab:work_comment
+          - collab:work_advance
+          - collab:work_ask
+          - collab:work_answer
+          - collab:work_send
+      open: true
+
+links:
+  - with: [control]
+    env:
+      agent-ti:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+    note: Ti has no tenant customization, model keys or teammates without control.
+  - with: [automations]
+    note: Agent teammates take work only when automations is on.
+
+services:
+  # Copies the agents into a volume agent-ti reads, then exits.
+  t10-agents:
+    image: t10-agents
+    one_shot: true
+    kubernetes: {skip: true}
+    compose:
+      volumes:
+        - agents-volume:/target
+
+  agent-ti:
+    image: agent-ti
+    port: 18120
+    host_port: 8130
+    required_env: [AUTH_ISSUER, JWT_JWKS_URL, AUTH_CLIENT_SECRET, LLM_BASE_URL]
+    kubernetes: {kind: StatefulSet}
+    env:
+      DEFAULT_AGENT: ti
+      AGENT_INSTANCE_ID: agent-ti-0
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      JWT_JWKS_URL: "{url:auth-server}/.well-known/jwks.json"
+      JWT_ISSUER: "{issuer:auth-server}"
+      JWT_AUDIENCE: t10,agent-ti
+      JWT_REQUIRED_SCOPES: "agent:use"
+      JWT_TENANT_CLAIM: tid
+      LLM_BASE_URL: "{url:ai-gateway-llm}/v1"
+      LLM_API_KEY: "{secret:gateway_default}"
+      AUTH_CLIENT_ID: agent-ti
+      AUTH_CLIENT_SECRET: "{secret:agent_ti}"
+      # Built from the MCP servers Ti uses that are on.
+      GRANT_ACTIONS: "{list:grant_actions:agent-ti}"
+      GRANT_AUDIENCES: "{list:grant_audiences:agent-ti}"
+      # Each MCP server directly, or through ai-gateway-tools when it's on; one
+      # that is off is left out.
+      COLLAB_MCP_URL: "{mcp:collab}"
+      KNOWLEDGE_MCP_URL: "{mcp:knowledge}"
+      MEMORY_MCP_URL: "{mcp:memory}"
+      MEMORY_MCP_SERVER: "{mcp_server:memory}"
+      WORKSPACE_MCP_URL: "{mcp:workspace}"
+      MODULES_MCP_URL: "{modules_mcp}"
+      TOOL_GATEWAY_URL: "{tools}"
+      # The gateway alias smart, as agent-pi uses for its main model.
+      CHAT_MODEL_ID: "{setting:gateway.harness_smart_model}"
+    compose:
+      restart: unless-stopped
+      volumes:
+        - agents-volume:/etc/agent-ti/agents:ro
+        - agent-ti-data:/data
+      healthcheck:
+        test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18120/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        t10-agents:
+          condition: service_completed_successfully
+        ai-gateway-llm:
+          condition: service_healthy
+
+compose:
+  volumes:
+    agents-volume: {}
+    agent-ti-data: {}
+
+kubernetes:
+  resources: [agent-ti/deploy/k8s/base]
+  components: [t10-agents/deploy/k8s/component]

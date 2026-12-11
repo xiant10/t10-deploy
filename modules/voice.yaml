@@ -1,0 +1,136 @@
+# Live calls: LiveKit and the voice worker, which hears the caller, asks the
+# agents for the reply and speaks it.
+id: voice
+title: Live calls
+summary: LiveKit and the voice worker, for the Call button.
+order: 90
+
+settings:
+  stt:
+    type: enum
+    values: [openai, qwen]
+    default: openai
+    doc: Speech to text for calls.
+  tts:
+    type: enum
+    values: [openai, qwen]
+    default: openai
+    doc: Text to speech for calls.
+  speech_api_key:
+    type: secret
+    default: "${OPENAI_SPEECH_API_KEY:-${LLM_API_KEY:-dev-dummy-key}}"
+    doc: The key for openai speech; the model key when unset.
+  speech_base_url:
+    default: "${OPENAI_SPEECH_BASE_URL:-https://api.openai.com/v1}"
+  stt_model:
+    default: "${OPENAI_STT_MODEL:-gpt-4o-mini-transcribe}"
+  tts_model:
+    default: "${OPENAI_TTS_MODEL:-gpt-4o-mini-tts}"
+  voice:
+    default: "${QWEN_TTS_VOICE:-${OPENAI_TTS_VOICE:-alloy}}"
+    doc: The voice, one the TTS has - alloy for OpenAI, Cherry for qwen.
+  dashscope_api_key:
+    type: secret
+    default: "${DASHSCOPE_API_KEY:-dev-dummy-dashscope-key}"
+    doc: The key for qwen speech.
+  tts_timeout_ms:
+    default: "${TTS_TIMEOUT_MS:-8000}"
+    doc: How long one sentence's speech may take.
+  speech_via_gateway:
+    type: boolean
+    default: false
+    doc: true sends calls' speech through ai-gateway-llm's realtime proxy, which picks each call's key by tenant.
+
+secrets:
+  livekit_key: {shape: livekit-key, dev: devkey}
+  livekit_secret: {shape: livekit-secret, dev: change-me-to-a-32-plus-character-secret}
+  livekit_agent: {shape: hex, dev: dev-only-t10-livekit-agent-secret-change-me}
+
+accounts:
+  - {seed_env: LIVEKIT_AGENT_SECRET, secret: livekit_agent}
+
+provides:
+  runtimes:
+    - name: t10-livekit-agent
+      of: harnesses
+      # A call's grant is the parent of the agent's, so it holds whatever a tool
+      # needs and names every agent a call can reach. Assistants draft in collab
+      # on calls and never write directly.
+      exclude: [work:write, work:send]
+      extra: {voice: true}
+
+links:
+  - env:
+      # The browser connects to LiveKit at this address.
+      auth-server:
+        LIVEKIT_URL: "{ws_public:livekit-server}"
+        LIVEKIT_API_KEY: "{secret:livekit_key}"
+        LIVEKIT_API_SECRET: "{secret:livekit_secret}"
+      workbench:
+        LIVEKIT_URL: "{ws_public:livekit-server}"
+  - with: [gateway]
+    when: {speech_via_gateway: "true"}
+    env:
+      t10-livekit-agent:
+        SPEECH_URL: "{ws:ai-gateway-llm}/v1/audio/realtime"
+        SPEECH_API_KEY: "{secret:gateway_default}"
+
+services:
+  livekit-server:
+    image: livekit-server
+    infra: livekit
+    port: 7880
+    host_port: 8890
+    no_offset: true
+    public_host: t10-livekit
+    # On a cluster, the infra kustomization runs it; its keys are patched in.
+    env:
+      LIVEKIT_KEYS: "{secret:livekit_key}: {secret:livekit_secret}"
+      LIVEKIT_CONFIG: "rtc: {tcp_port: 8891, udp_port: 8892}"
+    compose:
+      restart: unless-stopped
+      command: ["--bind", "0.0.0.0", "--node-ip=127.0.0.1"]
+      ports:
+        - "{bind}:8890:7880"
+        - "{bind}:8891:8891"
+        - "{bind}:8892:8892/udp"
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7880"]
+        interval: 5s
+        timeout: 3s
+        retries: 10
+
+  t10-livekit-agent:
+    image: t10-livekit-agent
+    required_env: [LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AUTH_URL, AUTH_CLIENT_SECRET]
+    env:
+      LIVEKIT_URL: "{ws:livekit-server}"
+      LIVEKIT_API_KEY: "{secret:livekit_key}"
+      LIVEKIT_API_SECRET: "{secret:livekit_secret}"
+      AGENT_PI_URL: "{url:agent-pi}/agent"
+      AUTH_URL: "{url:auth-server}"
+      AUTH_CLIENT_SECRET: "{secret:livekit_agent}"
+      DASHSCOPE_API_KEY: "{setting:dashscope_api_key}"
+      STT_PROVIDER: "{setting:stt}"
+      TTS_PROVIDER: "{setting:tts}"
+      # Replies come from the agents, which keep the conversation, so calls are saved with the chat.
+      LLM_PROVIDER: agent_pi
+      # A replica table, as on ai-gateway-agent: a call reaches the replica that holds its session.
+      AGENT_URLS: "{list:replicas}"
+      QWEN_TTS_VOICE: "{setting:voice}"
+      OPENAI_SPEECH_API_KEY: "{setting:speech_api_key}"
+      OPENAI_SPEECH_BASE_URL: "{setting:speech_base_url}"
+      OPENAI_STT_MODEL: "{setting:stt_model}"
+      OPENAI_TTS_MODEL: "{setting:tts_model}"
+      TTS_TIMEOUT_MS: "{setting:tts_timeout_ms}"
+    compose:
+      restart: unless-stopped
+      depends_on:
+        livekit-server:
+          condition: service_healthy
+        agent-pi:
+          condition: service_healthy
+
+kubernetes:
+  resources: [t10-livekit-agent/deploy/k8s]
+  infra: {livekit: workspace/deploy/k8s/infra/livekit}

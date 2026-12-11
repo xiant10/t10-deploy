@@ -1,0 +1,4 @@
+.env
+.t10/
+/t10-deploy
+.DS_Store

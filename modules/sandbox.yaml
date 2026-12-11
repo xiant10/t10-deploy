@@ -1,0 +1,147 @@
+# t10-sandbox: a workspace for each conversation with Ti, where it writes files
+# and runs code. On Compose each is a container on this host's Docker, driven
+# through its socket, which is root on the host; on Kubernetes each is a Pod.
+id: sandbox
+title: Workspaces
+summary: A sandbox for each Ti conversation, where it writes files and runs code.
+order: 80
+requires: [ti]
+
+settings:
+  network:
+    type: enum
+    values: ["off", allowlist, public]
+    default: "off"
+    doc: Internet access from workspaces. allowlist or public lets a tenant admin turn it on per agent in Customize.
+  acknowledge:
+    doc: On Compose, docker-socket, to say you know t10-sandbox drives this host's Docker.
+  allow_in_production:
+    type: boolean
+    default: false
+    doc: On Compose in production, true to run it anyway on a host only you use.
+  docker_gid:
+    default: "${DOCKER_GID:-0}"
+    doc: The Docker socket's group, so the non-root service can use it - 0 on Docker Desktop, the docker group's id on Linux.
+
+acknowledge:
+  compose:
+    name: docker-socket
+    reason: t10-sandbox mounts this host's Docker socket, which is root on the host
+    production: allow_in_production
+
+databases: [sandbox]
+
+secrets:
+  t10_sandbox: {shape: hex, dev: dev-only-t10-sandbox-service-secret-change-me}
+
+accounts:
+  - {seed_env: T10_SANDBOX_SECRET, secret: t10_sandbox}
+
+provides:
+  workbench: {id: sandbox, service: t10-sandbox}
+  mcp:
+    - server: workspace
+      service: t10-sandbox
+      path: /mcp
+      audience: t10-sandbox
+      actions: [workspace:use]
+
+links:
+  - env:
+      # Internet access for workspaces: the ceiling tenant admins choose under.
+      t10-agent-control:
+        WORKSPACE_NETWORK_CEILING: "{setting:network}"
+  - with: [control]
+    env:
+      t10-sandbox:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+        AGENT_CONTROL_CACHE: /data/control-workspace.json
+      t10-sandbox-egress:
+        AGENT_CONTROL_URL: "{url:t10-agent-control}"
+        AGENT_CONTROL_CACHE: /tmp/control-workspace.json
+    note: Workspaces stay offline without control, which holds each agent's network setting.
+
+notes:
+  - Sandboxes aren't Compose's own containers, so down leaves running ones - docker rm -f $(docker ps -q --filter label=t10.sandbox/managed=true)
+
+services:
+  # Pulls the sandbox image with this host's registry login, which t10-sandbox's
+  # own pull doesn't have, then exits.
+  sandbox-runtime:
+    image: t10-sandbox-runtime
+    one_shot: true
+    kubernetes: {skip: true}
+    compose:
+      command: ["true"]
+
+  t10-sandbox:
+    image: t10-sandbox
+    port: 18260
+    host_port: 8260
+    required_env: [AUTH_ISSUER, DATABASE_URL, SANDBOX_CLIENT_SECRET]
+    env:
+      DATABASE_URL: "{db:sandbox}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      SANDBOX_CLIENT_SECRET: "{secret:t10_sandbox}"
+    compose:
+      restart: unless-stopped
+      group_add: ["{setting:docker_gid}"]
+      environment:
+        SANDBOX_LISTEN_ADDR: ":18260"
+        SANDBOX_DRIVER: docker
+        SANDBOX_IMAGE: "{image:t10-sandbox-runtime}"
+        SANDBOX_DOCKER_NETWORK: t10-sandbox-egress
+        SANDBOX_EGRESS_PROXY: http://t10-sandbox-egress:3128
+        SANDBOX_BLOB_DIR: /data/snapshots
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+        - sandbox-data:/data
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:18260/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        t10-agent-control:
+          condition: service_healthy
+        sandbox-runtime:
+          condition: service_completed_successfully
+
+  # Workspaces' only way out, when an agent's setting allows it: an HTTP(S)
+  # proxy on an internal network that sandboxes with access join.
+  t10-sandbox-egress:
+    image: t10-sandbox
+    kubernetes: {skip: true}
+    env:
+      DATABASE_URL: "{db:sandbox}"
+      AUTH_ISSUER: "{issuer:auth-server}"
+      AUTH_URL: "{url:auth-server}"
+      SANDBOX_CLIENT_SECRET: "{secret:t10_sandbox}"
+    compose:
+      restart: unless-stopped
+      environment:
+        SANDBOX_ROLE: egress
+        SANDBOX_LISTEN_ADDR: ":18261"
+        SANDBOX_EGRESS_LISTEN_ADDR: ":3128"
+      networks: [default, sandbox-egress]
+      healthcheck:
+        test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:18261/readyz"]
+        interval: 5s
+        timeout: 3s
+        retries: 12
+      depends_on:
+        t10-sandbox:
+          condition: service_healthy
+
+compose:
+  volumes:
+    sandbox-data: {}
+  networks:
+    # Sandboxes with internet access join this, and reach only the egress proxy.
+    sandbox-egress:
+      name: t10-sandbox-egress
+      internal: true
+
+kubernetes:
+  resources: [t10-sandbox/deploy/k8s]
