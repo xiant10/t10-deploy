@@ -23,7 +23,7 @@ import (
 	"t10-deploy/internal/wire"
 )
 
-const release0 = "v2026.12.10.5"
+const release0 = "v2026.12.11"
 
 // testEnv is what a person's .env would hold for the configs here.
 var testEnv = map[string]string{"LLM_BASE_URL": "https://provider.example/v1", "LLM_API_KEY": "sk-test-key-value"}
@@ -894,7 +894,7 @@ func TestLocalBuilds(t *testing.T) {
 	p := mkPlan(t, "local_builds: true\nimages: {postgres: postgres:17-alpine}\n")
 	ok(t, p)
 	w := wire.New(p, secrets.Local(), "x")
-	if ref, _ := w.Image("workbench"); ref != "workbench:07fe21f" {
+	if ref, _ := w.Image("workbench"); ref != "workbench:68ed69d" {
 		t.Fatalf("workbench %s", ref)
 	}
 	if ref, _ := w.Image("postgres"); ref != "postgres:17-alpine" {
@@ -905,7 +905,7 @@ func TestLocalBuilds(t *testing.T) {
 // Moving one pin in a release changes a Compose output and a cluster's alike.
 func TestOnePinSet(t *testing.T) {
 	rel, _ := fs.ReadFile(t10deploy.Releases(), release0+".yaml")
-	moved := strings.Replace(strings.Replace(string(rel), "release: "+release0, "release: moved", 1), "workbench:sha-07fe21f", "workbench:sha-1234567", 1)
+	moved := strings.Replace(strings.Replace(string(rel), "release: "+release0, "release: moved", 1), "workbench:sha-68ed69d", "workbench:sha-1234567", 1)
 	rels := fstest.MapFS{"moved.yaml": {Data: []byte(moved)}}
 	for _, y := range []string{"target: compose\n", "target: kubernetes\nlocal_builds: true\nexpose:\n  kubernetes: {components: /tmp}\n"} {
 		c, _ := config.Parse([]byte(y+"release: moved\n"), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)

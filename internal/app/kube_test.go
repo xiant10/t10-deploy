@@ -166,7 +166,7 @@ func TestKubeEveryModuleBuilds(t *testing.T) {
 		renderKube(t, root, y)
 	}
 	_, _, built := renderKube(t, root, "modules:\n"+all)
-	for _, want := range []string{"kind: StatefulSet\nmetadata:\n  name: agent-ti", "name: t10-console", "image: ghcr.io/xiant10/workbench:sha-07fe21f"} {
+	for _, want := range []string{"kind: StatefulSet\nmetadata:\n  name: agent-ti", "name: t10-console", "image: ghcr.io/xiant10/workbench:sha-68ed69d"} {
 		if !strings.Contains(built, want) {
 			t.Errorf("built output lacks %q", want)
 		}
