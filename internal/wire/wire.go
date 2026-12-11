@@ -34,6 +34,7 @@ type Wire struct {
 	Target   string
 	Store    *secrets.Store
 	FilesRel string            // how rendered files are named from the output, such as ./config/light
+	StateDir string            // where production secrets and files live
 	Files    map[string]bool   // rendered files something refers to
 	services map[string]svcRef // every service that runs
 	order    []string
@@ -55,7 +56,7 @@ func New(p *plan.Plan, store *secrets.Store, filesRel string) *Wire {
 			w.secrets[name] = spec
 		}
 		for _, s := range m.ServiceList() {
-			if !w.runs(s.Service) {
+			if !w.runs(s.Service) || !w.settingsMatch(m, s.When) {
 				continue
 			}
 			w.services[s.Name] = svcRef{m, s.Service}
@@ -90,7 +91,7 @@ func (w *Wire) Module(name string) *catalog.Module { return w.services[name].mod
 // Service returns a running service.
 func (w *Wire) Service(name string) *catalog.Service { return w.services[name].svc }
 
-var refRe = regexp.MustCompile(`\{(url|public|issuer|host|hostport|ws|ws_public|bind|dev|name|ns|secret|sha256|db|image|setting|list|mcp|mcp_server|tools|modules_mcp|router|file|mode)(?::([A-Za-z0-9_.:/@-]+))?\}`)
+var refRe = regexp.MustCompile(`\{(url|public|issuer|host|hostport|ws|ws_public|bind|dev|name|ns|secret|sha256|db|image|setting|list|mcp|mcp_server|tools|modules_mcp|router|file|mode|state|domain)(?::([A-Za-z0-9_.:/@-]+))?\}`)
 
 // Resolve replaces every reference in s. A reference to something that isn't
 // deployed makes the whole value Absent.
@@ -129,6 +130,13 @@ func (w *Wire) ref(m *catalog.Module, kind, arg string) (Value, error) {
 		return Value{Text: c.Mode}, nil
 	case "name":
 		return Value{Text: c.Name}, nil
+	case "domain":
+		return Value{Text: c.Expose.Domain}, nil
+	case "state":
+		if w.StateDir == "" {
+			return Value{}, fmt.Errorf("{state} needs a state directory")
+		}
+		return Value{Text: w.StateDir}, nil
 	case "ns":
 		return Value{Text: c.Namespace}, nil
 	case "url", "ws":
@@ -649,6 +657,15 @@ func modeEnv(n *yaml.Node, mode string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+func (w *Wire) settingsMatch(m *catalog.Module, when map[string]string) bool {
+	for k, want := range when {
+		if fmt.Sprint(w.P.Settings[m.ID][k]) != want {
+			return false
+		}
+	}
+	return true
 }
 
 // LinkOn says whether a link applies: every module it names is on, and the

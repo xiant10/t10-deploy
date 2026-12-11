@@ -845,3 +845,33 @@ compose:
 		t.Fatalf("%v\n%s", err, b)
 	}
 }
+
+// A service may run only on a setting's value, and name the state directory.
+func TestServiceWhenAndState(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "extra.yaml"), []byte(`id: extra
+settings:
+  on_demand: {type: boolean, default: false}
+services:
+  sometimes:
+    image: auth-server
+    when: {on_demand: "true"}
+    env: {QUOTA_FILE: "{state}/quota.env"}
+`), 0o644)
+	for _, tc := range []struct {
+		y    string
+		want bool
+	}{{"  extra: on\n", false}, {"  extra: {on_demand: true}\n", true}} {
+		c, _ := config.Parse([]byte("target: compose\nrelease: "+release0+"\nmodule_paths: ["+dir+"]\nmodules:\n"+tc.y), filepath.Join(t.TempDir(), "t10.yaml"), testEnv)
+		p, _ := Check(c, Options{})
+		ok(t, p)
+		w := wire.New(p, secrets.Local(), "x")
+		w.StateDir = "/state"
+		if w.Has("sometimes") != tc.want {
+			t.Fatalf("%q: sometimes runs = %v", tc.y, w.Has("sometimes"))
+		}
+		if tc.want && env(t, w, "sometimes")["QUOTA_FILE"] != "/state/quota.env" {
+			t.Fatal("{state}")
+		}
+	}
+}

@@ -117,6 +117,9 @@ services:
           condition: service_completed_successfully
         ai-gateway-llm:
           condition: service_healthy
+        # Its tools, when they go through the tool gateway.
+        ai-gateway-tools:
+          condition: service_healthy
 
 compose:
   volumes:

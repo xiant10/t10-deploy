@@ -279,6 +279,7 @@ func RenderPlan(w io.Writer, p *plan.Plan, o Options) (*Rendered, error) {
 			file = "compose.yml"
 		}
 		wi := wire.New(p, store, filesRel)
+		wi.StateDir = state
 		res, err := compose.Render(wi, compose.Options{OutDir: out, File: file, StateDir: state, Command: renderCommand(c, o, out, file)})
 		if err != nil {
 			return nil, err
@@ -296,6 +297,7 @@ func RenderPlan(w io.Writer, p *plan.Plan, o Options) (*Rendered, error) {
 		fmt.Fprintf(w, "wrote %s and %d files beside it\n", rel(res.ComposePath), len(res.Files))
 	case "kubernetes":
 		wi := wire.New(p, store, "files")
+		wi.StateDir = state
 		res, err := kube.Render(wi, kube.Options{OutDir: out, StateDir: state})
 		if err != nil {
 			return nil, err

@@ -141,21 +141,22 @@ type Runtime struct {
 
 // Service is a workload a module runs.
 type Service struct {
-	Image       string    `yaml:"image"`      // a name in the release
-	ImageFrom   string    `yaml:"image_from"` // or this module setting names the image, for one no public release pins
-	Port        int       `yaml:"port"`       // its port in Compose
-	KubePort    int       `yaml:"kube_port"`  // its Service's port in Kubernetes
-	HostPort    int       `yaml:"host_port"`  // published on bind at this plus port_offset, in local Compose
-	PublicHost  string    `yaml:"public_host"`
-	RequiredEnv []string  `yaml:"required_env"`
-	Env         yaml.Node `yaml:"env"`         // both targets
-	EnvByMode   yaml.Node `yaml:"env_by_mode"` // mode: env, both targets
-	Compose     yaml.Node `yaml:"compose"`     // the rest of the Compose service
-	OneShot     bool      `yaml:"one_shot"`
-	Accounts    bool      `yaml:"accounts"`  // gets every account's secret: auth setup
-	NoOffset    bool      `yaml:"no_offset"` // host_port is published as is
-	Infra       string    `yaml:"infra"`     // runs only when this infra (postgres, livekit) is internal
-	Kube        KubeRef   `yaml:"kubernetes"`
+	Image       string            `yaml:"image"`      // a name in the release
+	ImageFrom   string            `yaml:"image_from"` // or this module setting names the image, for one no public release pins
+	Port        int               `yaml:"port"`       // its port in Compose
+	KubePort    int               `yaml:"kube_port"`  // its Service's port in Kubernetes
+	HostPort    int               `yaml:"host_port"`  // published on bind at this plus port_offset, in local Compose
+	PublicHost  string            `yaml:"public_host"`
+	RequiredEnv []string          `yaml:"required_env"`
+	Env         yaml.Node         `yaml:"env"`         // both targets
+	EnvByMode   yaml.Node         `yaml:"env_by_mode"` // mode: env, both targets
+	Compose     yaml.Node         `yaml:"compose"`     // the rest of the Compose service
+	OneShot     bool              `yaml:"one_shot"`
+	Accounts    bool              `yaml:"accounts"`  // gets every account's secret: auth setup
+	NoOffset    bool              `yaml:"no_offset"` // host_port is published as is
+	Infra       string            `yaml:"infra"`     // runs only when this infra (postgres, livekit) is internal
+	When        map[string]string `yaml:"when"`      // runs only when its module's settings have these values
+	Kube        KubeRef           `yaml:"kubernetes"`
 }
 
 // NamedService is a service with its name, in file order.

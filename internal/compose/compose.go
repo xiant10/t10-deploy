@@ -271,6 +271,7 @@ func merge(node, patch *yaml.Node) {
 }
 
 func quoteEnv(v string) string {
+	v = strings.TrimRight(v, "\n") // a PEM's last newline, as gen.py wrote it
 	if !strings.ContainsAny(v, " \"'\\#\n$") {
 		return v
 	}

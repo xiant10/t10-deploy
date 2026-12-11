@@ -130,6 +130,9 @@ services:
           condition: service_healthy
         agent-pi:
           condition: service_healthy
+        # Speech, when it goes through the gateway.
+        ai-gateway-llm:
+          condition: service_healthy
 
 kubernetes:
   resources: [t10-livekit-agent/deploy/k8s]
