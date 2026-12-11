@@ -15,6 +15,7 @@ id: knowledge
 title: Knowledge
 summary: Document upload and search for people and agents.
 order: 50                  # position in output and listings, after core
+profiles: [full]           # the profiles that turn it on in `t10-deploy init` (standard, full)
 requires: []               # hard needs; core is implied
 
 settings:

@@ -3,6 +3,7 @@ name: data-release
 # A tag named like a release (v2026.12.11, a four-digit first part) publishes
 # releases/<tag>.yaml and its checksum as a GitHub release of that name, which
 # `release: <tag>` in a t10.yaml fetches when a tool is older than the release.
+# Never "latest": that is the newest tool release, where install.sh is.
 on:
   push:
     tags: ["v[0-9][0-9][0-9][0-9].*"]
@@ -20,4 +21,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "${GITHUB_REF_NAME}" --notes "Image pins for ${GITHUB_REF_NAME}."
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "${GITHUB_REF_NAME}" --latest=false --notes "Image pins for ${GITHUB_REF_NAME}."

@@ -14,7 +14,8 @@ One file says what a deployment runs. [modules.md](modules.md) lists every modul
 name: acme                 # the Compose project and the state directory; default: the file's name
 target: compose            # compose or kubernetes
 mode: local                # local (default) or production
-release: v2026.12.10.3     # a pin set in releases/
+release: v2026.12.10.3     # a pin set: built into the tool, cached, or fetched (docs/releases.md)
+release_digest: 4f3a…      # optional: the sha256 the release file must have
 namespace: t10             # kubernetes only
 
 infra:
@@ -37,7 +38,9 @@ modules:
   sandbox: {acknowledge: docker-socket}
   memory: off
 
-module_paths: [../t10-ops/deploy]   # module files from other repos
+module_paths:                       # module files from other repos
+  - ../t10-ops/deploy               #   a directory
+  - {url: https://example.com/ops.yaml, sha256: 9c1d…}   #   or a file by address and digest
 ```
 
 | Key | Default | |
@@ -45,7 +48,8 @@ module_paths: [../t10-ops/deploy]   # module files from other repos
 | `name` | the file's name, dots as dashes | Lower case letters, digits and dashes |
 | `target` | required | `compose` or `kubernetes` |
 | `mode` | `local` | `local`: fixed development secrets, ports on loopback, auth-server in dev mode. `production`: secrets generated once, public addresses, dev mode off |
-| `release` | required | A file in `releases/`, which pins every image |
+| `release` | required | A pin set for every image: built into the tool, in the cache, or fetched from the release of that name ([releases.md](releases.md)) |
+| `release_digest` | none | A sha256 the release file must have, as 64 hex digits, whichever way it was found; `upgrade --apply` keeps it current |
 | `namespace` | `t10` | The Kubernetes namespace; in-cluster addresses use it |
 | `infra.postgres` | `internal` | `internal` runs Postgres; `url` names one, with `{db}` where each service's database goes; `secret` names an existing Kubernetes Secret with one key per database |
 | `infra.livekit` | `internal` | `internal` runs LiveKit with the `voice` module; `url` names one |
@@ -56,9 +60,9 @@ module_paths: [../t10-ops/deploy]   # module files from other repos
 | `expose.compose.port_offset` | `20000` | Added to each service's base port: workbench's 8083 becomes 28083 |
 | `expose.domain` | none | Each web service's host is `<host>.<domain>`: `t10-auth`, `t10-workbench`, `t10-console`, `t10-livekit`. On kubernetes it also means an Ingress for each |
 | `expose.public` | none | A public address per service, instead of the domain |
-| `expose.kubernetes` | `loadbalancer` | `loadbalancer` publishes web services as LoadBalancer Services; `{domain, tls, ingress, components}` gives Ingress hosts. `tls: ingress` adds a TLS block; `edge` (default) leaves TLS to whatever is in front; `ingress: false` renders no Ingress, where something else routes the hosts |
+| `expose.kubernetes` | `loadbalancer` | `loadbalancer` publishes web services as LoadBalancer Services; `{domain, tls, ingress, components}` gives Ingress hosts. `components` names the folder holding the component repos' checkouts; leave it out when the release names a manifests bundle ([releases.md](releases.md#manifests-bundle)), and the public components' manifests are fetched instead. A module whose manifests aren't in the bundle (a private add-on) is an error that says to set `components`. `tls: ingress` adds a TLS block; `edge` (default) leaves TLS to whatever is in front; `ingress: false` renders no Ingress, where something else routes the hosts |
 | `modules` | core only | `on`, `off` or a map of the module's settings, which turns it on |
-| `module_paths` | none | Directories of module files, relative to this file |
+| `module_paths` | none | Module files from other repos: a directory (relative to this file) or `{url, sha256}`, an https address of one `.yaml` file with the digest it must have. A URL with no digest is an error, because a module file can add services and grants. A file by address has no sibling files, so a module that names files beside itself comes by directory |
 
 ## Modules and their needs
 

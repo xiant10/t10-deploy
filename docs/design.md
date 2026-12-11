@@ -10,6 +10,8 @@ summary: Why t10-deploy is a Go renderer with a module catalog, how modules prov
 
 ## Context
 
+How the tool is obtained and run (binaries, releases fetched as data, `init`, `doctor`, `upgrade`, the manifests bundle) is the workspace's `openspec/changes/make-deploy-reusable/`; its requirements, once archived, are in `openspec/specs/deploy/`. This document is the design of the renderer.
+
 See the workspace's `openspec/changes/archive/2026-12-10-add-deploy-config/proposal.md`, "Why"; its requirements are in `openspec/specs/deploy/`. The current state that shapes the approach:
 
 - **Compose.** `t10-quickstart/compose.yml` (7 services) and `compose.all.yml` (22) repeat five services with different seed, database setup and `clients.yaml`. Light creates its databases through Postgres's `initdb.d` on a new volume. All runs a `databases` one-shot on every start. `compose.dev.yml` and `scripted/compose.yml` are overrides on top of Light.

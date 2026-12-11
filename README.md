@@ -5,7 +5,7 @@ One file says what a t10 deployment runs. `t10-deploy` checks it, then writes pl
 ```yaml
 # t10.yaml
 target: compose            # or kubernetes
-release: v2026.12.10.3     # one pin set for every image
+release: v2026.12.10.3     # one pin set for every image; fetched when the tool doesn't have it
 modules:
   ti: on                   # needs gateway, which is turned on for it
   knowledge: on
@@ -14,12 +14,19 @@ modules:
 ```
 
 ```sh
-./t10 plan     # what would run and why; starts nothing
-./t10 render   # writes .t10/compose.yml (or .t10/k8s/) and the files beside it
-./t10 up       # renders, then docker compose up -d --wait (or kubectl apply)
+t10-deploy init      # asks a few questions, writes a commented t10.yaml
+t10-deploy doctor    # Docker, ports, keys, disk: what to fix before starting
+t10-deploy plan      # what would run and why; starts nothing
+t10-deploy up        # renders .t10/compose.yml (or .t10/k8s/) and starts it
 ```
 
-`./t10` comes with [t10-quickstart](https://github.com/xiant10/t10-quickstart). It runs this repo's image, so a machine needs only Docker. From a checkout you can also run `go run ./cmd/t10-deploy plan -f t10.yaml`.
+Install the binary, with no Go and no source:
+
+```sh
+curl -fsSL https://github.com/xiant10/t10-deploy/releases/latest/download/install.sh | sh
+```
+
+or run the image, `ghcr.io/xiant10/t10-deploy`, which is the same binary. [t10-quickstart](https://github.com/xiant10/t10-quickstart)'s `./t10` finds the version it pins and runs it. [docs/commands.md](docs/commands.md) lists every command, including `upgrade`, `down`, `status` and `logs`. From a checkout you can also run `go run ./cmd/t10-deploy plan -f t10.yaml`.
 
 ## What you choose
 
