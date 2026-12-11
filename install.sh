@@ -12,10 +12,11 @@ set -eu
 
 version=""
 dir="${HOME}/.local/bin"
+explicit_dir=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--version) version=${2:?--version needs a tag}; shift 2 ;;
-	--dir) dir=${2:?--dir needs a folder}; shift 2 ;;
+	--dir) dir=${2:?--dir needs a folder}; explicit_dir=1; shift 2 ;;
 	*) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -61,4 +62,4 @@ mkdir -p "$dir"
 mv "$tmp/t10-deploy" "$dir/t10-deploy"
 chmod +x "$dir/t10-deploy"
 echo "installed $("$dir/t10-deploy" version) in $dir"
-case ":$PATH:" in *":$dir:"*) ;; *) echo "add $dir to your PATH" ;; esac
+[ -n "$explicit_dir" ] || case ":$PATH:" in *":$dir:"*) ;; *) echo "add $dir to your PATH" ;; esac
