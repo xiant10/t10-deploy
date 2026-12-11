@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -74,7 +75,11 @@ func Doctor(w io.Writer, o Options, pr Probes) error {
 
 	p, err := Load(o)
 	if err != nil {
-		add("config", false, err.Error(), "fix the config; `t10-deploy plan` shows the same")
+		advice := "fix the config; `t10-deploy plan` shows the same"
+		if errors.Is(err, os.ErrNotExist) {
+			advice = "there's no config yet: `t10-deploy init` writes one (or -f names another file)"
+		}
+		add("config", false, err.Error(), advice)
 		return report(w, fs)
 	}
 	c := p.Config

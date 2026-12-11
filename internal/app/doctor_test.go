@@ -109,3 +109,11 @@ func TestAtLeast(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorNoConfigSuggestsInit(t *testing.T) {
+	var out bytes.Buffer
+	err := Doctor(&out, Options{Config: filepath.Join(t.TempDir(), "t10.yaml")}, okProbes())
+	if err == nil || !strings.Contains(out.String(), "t10-deploy init") {
+		t.Fatalf("want a failure that suggests init: %v\n%s", err, out.String())
+	}
+}
