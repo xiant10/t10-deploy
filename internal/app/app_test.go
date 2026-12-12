@@ -23,7 +23,7 @@ import (
 	"t10-deploy/internal/wire"
 )
 
-const release0 = "v2026.12.11.3"
+const release0 = "v2026.12.11.4"
 
 // testEnv is what a person's .env would hold for the configs here.
 var testEnv = map[string]string{"LLM_BASE_URL": "https://provider.example/v1", "LLM_API_KEY": "sk-test-key-value"}
